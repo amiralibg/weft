@@ -133,6 +133,10 @@ if [ "$PURGE" = 1 ]; then
         fi
     fi
 
+    # The signing keychain's password file (lib-codesign.sh). With the
+    # keychain gone it names a password for nothing.
+    remove "$HOME/Library/Application Support/weft"
+
     say "Removing your settings"
     remove "$HOME/.config/weft"
 
