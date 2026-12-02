@@ -2,7 +2,7 @@
 # Try a change on this Mac without cutting a release.
 #
 #   ./scripts/dev.sh              build this checkout and run it in place of the
-#                                 installed weft (engine + WeftBar), then restart
+#                                 installed weft (WeftBar.app + weftctl), then restart
 #   ./scripts/dev.sh test         swift build + swift test
 #   ./scripts/dev.sh check        doctor, both hide/show self-tests, 20 s idle bench
 #   ./scripts/dev.sh logs         follow the engine's log
@@ -29,7 +29,7 @@ PREFIX="${PREFIX:-$HOME/.local}"
 BINDIR="$PREFIX/bin"
 APPDIR="${WEFT_APP_DIR:-$HOME/Applications}"
 MARKER="$BINDIR/.weft-local-build"
-LOG="$HOME/Library/Logs/weft/weftd.err.log"
+LOG="$HOME/Library/Logs/weft/weft.log"
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -71,8 +71,7 @@ install_local() {
     if [ -n "$identity" ]; then
         # Not fatal, as in install.sh: unsigned still runs, it just loses
         # its permissions.
-        weft_codesign com.weft.weftd   "$DIR/.build/release/weftd"    "$identity" \
-            && weft_codesign com.weft.weftctl "$DIR/.build/release/weftctl"  "$identity" \
+        weft_codesign com.weft.weftctl "$DIR/.build/release/weftctl"  "$identity" \
             && weft_codesign com.weft.bar     "$DIR/.build/release/weft-bar" "$identity" \
             || echo "    WARNING: signing failed — macOS may ask for permissions again"
     else
@@ -83,17 +82,18 @@ install_local() {
     WEFT_SELFSIGN_IDENTITY="$identity" "$DIR/scripts/build-app.sh" >/dev/null
 
     say "stopping the running weft"
-    quit_bar
     "$BINDIR/weftctl" service stop >/dev/null 2>&1 || true
+    quit_bar
+    # The 0.9.24 daemon, if this Mac still runs one.
+    launchctl bootout "gui/$(id -u)/com.weft.weftd" >/dev/null 2>&1 || true
 
     say "installing into $BINDIR and $APPDIR"
     mkdir -p "$BINDIR" "$APPDIR"
-    for b in weftd weftctl; do
-        # Replace, never write in place: a running binary rewritten under
-        # itself can crash, and the signature must match the bytes.
-        cp "$DIR/.build/release/$b" "$BINDIR/.$b.new"
-        mv -f "$BINDIR/.$b.new" "$BINDIR/$b"
-    done
+    # Replace, never write in place: a running binary rewritten under itself
+    # can crash, and the signature must match the bytes.
+    cp "$DIR/.build/release/weftctl" "$BINDIR/.weftctl.new"
+    mv -f "$BINDIR/.weftctl.new" "$BINDIR/weftctl"
+    rm -f "$BINDIR/weftd"
     rm -rf "$APPDIR/WeftBar.app"
     cp -R "$DIR/build/WeftBar.app" "$APPDIR/WeftBar.app"
     printf 'commit=%s\nversion=%s\nbuilt=%s\nsource=%s\n' \
@@ -106,13 +106,9 @@ install_local() {
     fi
 
     say "starting weft"
-    if [ -e "$HOME/Library/LaunchAgents/com.weft.weftd.plist" ]; then
-        "$BINDIR/weftctl" service start >/dev/null 2>&1 || "$BINDIR/weftctl" service restart
-    else
-        "$BINDIR/weftctl" service install
-    fi
-    sleep 1
-    open "$APPDIR/WeftBar.app"
+    # Registers (or re-registers) the login service on this app and starts
+    # it; also removes a 0.9.24 weftd service.
+    "$BINDIR/weftctl" service install --app "$APPDIR/WeftBar.app"
 
     echo
     echo "Running your local build: weft $(version), commit $sha."

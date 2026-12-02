@@ -28,19 +28,18 @@ mkdir -p "$APP/Contents/Resources"
 
 cp "$BINDIR/weft-bar" "$BIN"
 
-# The engine rides inside the app, so installing weft can be "open the app"
-# and updating it can be "replace the app". It is never run from here:
-# WeftBar copies it to ~/.local/bin and signs it there on launch
-# (scripts/app-install.sh says why). The installer and the two shell
-# libraries it shares with install.sh travel with it, so there is one copy of
-# the signing and yabai hand-off logic, not a Swift port that could drift.
-for b in weftd weftctl; do
-    if [ -x "$BINDIR/$b" ]; then
-        cp "$BINDIR/$b" "$APP/Contents/MacOS/$b"
-    else
-        echo "WARNING: no $b at $BINDIR — this WeftBar.app cannot install the engine"
-    fi
-done
+# The engine is linked into WeftBar itself (0.9.25: one app). weftctl rides
+# along so installing weft can be "open the app": WeftBar copies it onto the
+# PATH on first launch (scripts/app-install.sh). The installer and the two
+# shell libraries it shares with install.sh travel with it, so there is one
+# copy of the signing and yabai hand-off logic, not a Swift port that could
+# drift.
+if [ -x "$BINDIR/weftctl" ]; then
+    cp "$BINDIR/weftctl" "$APP/Contents/MacOS/weftctl"
+else
+    echo "WARNING: no weftctl at $BINDIR — this WeftBar.app cannot install the command line"
+fi
+rm -f "$APP/Contents/MacOS/weftd"
 cp "$DIR/scripts/app-install.sh" "$DIR/scripts/lib-codesign.sh" \
    "$DIR/scripts/lib-agents.sh" "$DIR/scripts/install-release.sh" \
    "$DIR/scripts/uninstall.sh" "$APP/Contents/Resources/"
@@ -71,6 +70,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleIconFile</key><string>WeftBar</string>
   <key>LSUIElement</key><true/>
+  <key>NSAppSleepDisabled</key><true/>
+  <key>NSAccessibilityUsageDescription</key><string>Weft moves, resizes and focuses your windows.</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
 </dict>
 </plist>

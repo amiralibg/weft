@@ -77,6 +77,10 @@ public struct GeneralConfig: Sendable, Equatable {
     /// land on the exact frame. On by default; Reduce Motion makes every
     /// move instant.
     public var placementAnimation: Bool
+    /// The glide's spring: its natural frequency in rad/s. Higher arrives
+    /// sooner and snappier; 26 (Shuttle's) is about a quarter of a second.
+    public static let stiffnessRange = 10...60
+    public var placementStiffness: Double
     public var reserve: ScreenReserve
 
     public init(
@@ -94,6 +98,7 @@ public struct GeneralConfig: Sendable, Equatable {
         enhancedUIExempt: [String] = [],
         fullscreenReturn: FullscreenReturnPolicy = .last,
         placementAnimation: Bool = true,
+        placementStiffness: Double = 26,
         reserve: ScreenReserve = ScreenReserve()
     ) {
         self.innerGap = innerGap
@@ -110,6 +115,7 @@ public struct GeneralConfig: Sendable, Equatable {
         self.enhancedUIExempt = enhancedUIExempt
         self.fullscreenReturn = fullscreenReturn
         self.placementAnimation = placementAnimation
+        self.placementStiffness = placementStiffness
         self.reserve = reserve
     }
 
@@ -464,6 +470,11 @@ public func loadConfig(_ input: String) throws -> ValidatedConfig {
             case "placement-animation":
                 guard case .bool(let b) = v else { throw err(path, "expected bool") }
                 general.placementAnimation = b
+            case "placement-stiffness":
+                guard case .int(let n) = v, (GeneralConfig.stiffnessRange).contains(n) else {
+                    throw err(path, "expected a whole number from \(GeneralConfig.stiffnessRange.lowerBound) to \(GeneralConfig.stiffnessRange.upperBound)")
+                }
+                general.placementStiffness = Double(n)
             case "fullscreen-return":
                 guard case .string(let s) = v else { throw err(path, "expected last|rule") }
                 guard let policy = FullscreenReturnPolicy(rawValue: s) else {

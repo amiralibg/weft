@@ -194,10 +194,14 @@ if pgrep -x WeftBar >/dev/null 2>&1; then
     sleep 0.5
 fi
 
-say "installing binaries to $BINDIR"
+say "installing weftctl to $BINDIR"
 mkdir -p "$BINDIR"
-cp "$STAGE/bin/weftd" "$STAGE/bin/weftctl" "$BINDIR/"
-chmod +x "$BINDIR/weftd" "$BINDIR/weftctl"
+cp "$STAGE/bin/weftctl" "$BINDIR/"
+chmod +x "$BINDIR/weftctl"
+# Since 0.9.25 the engine runs inside WeftBar.app: no weftd. Retire the old
+# daemon and its login service, or two engines would drive the same windows.
+launchctl bootout "gui/$(id -u)/com.weft.weftd" >/dev/null 2>&1 || true
+rm -f "$BINDIR/weftd" "$HOME/Library/LaunchAgents/com.weft.weftd.plist"
 # What scripts/dev.sh leaves to say a local build is running. This is not one.
 rm -f "$BINDIR/.weft-local-build"
 
@@ -232,7 +236,7 @@ say "installed WeftBar ${INSTALLED:-(version unreadable)}"
 if [ -f "$STAGE/lib-codesign.sh" ]; then
     # shellcheck source=lib-codesign.sh
     . "$STAGE/lib-codesign.sh"
-    if codesign -d -r- "$BINDIR/weftd" 2>&1 | grep -q "certificate leaf"; then
+    if codesign -d -r- "$APPDIR/WeftBar.app" 2>&1 | grep -q "certificate leaf"; then
         say "release is signed with a certificate — permissions will survive updates"
     else
         say "signing with a local identity so permissions survive updates"
@@ -242,14 +246,13 @@ if [ -f "$STAGE/lib-codesign.sh" ]; then
         IDENT="$(weft_signing_identity || true)"
         SIGNED=1
         if [ -n "$IDENT" ]; then
-            weft_codesign com.weft.weftd   "$BINDIR/weftd"        "$IDENT" || SIGNED=0
             weft_codesign com.weft.weftctl "$BINDIR/weftctl"      "$IDENT" || SIGNED=0
             weft_codesign com.weft.bar     "$APPDIR/WeftBar.app"  "$IDENT" || SIGNED=0
         else
             SIGNED=0
         fi
         if [ "$SIGNED" = 1 ]; then
-            echo "    identity fingerprint: $(weft_signing_fingerprint "$BINDIR/weftd")"
+            echo "    identity fingerprint: $(weft_signing_fingerprint "$APPDIR/WeftBar.app")"
         else
             warn "could not sign weft with a stable identity — it will still run, but
   macOS will drop its permissions the next time you update, and the switches in
@@ -264,7 +267,7 @@ fi
 # the files we just placed is the honest fix; it is exactly what dragging from a
 # notarised DMG would leave behind.
 say "clearing the download quarantine flag"
-xattr -dr com.apple.quarantine "$BINDIR/weftd" "$BINDIR/weftctl" \
+xattr -dr com.apple.quarantine "$BINDIR/weftctl" \
     "$APPDIR/WeftBar.app" 2>/dev/null || true
 
 # --------------------------------------------------------------- config seed
@@ -306,11 +309,15 @@ fi
 # --------------------------------------------------------------- the service
 
 if [ "${WEFT_NO_SERVICE:-0}" = 1 ]; then
-    say "not registering the launchd service (WEFT_NO_SERVICE=1)"
-    echo "    start it yourself with: $BINDIR/weftctl service install"
+    say "not registering the login service (WEFT_NO_SERVICE=1)"
+    echo "    register it yourself with: $BINDIR/weftctl service install"
 else
-    say "installing the launchd service"
-    "$BINDIR/weftctl" service install || true
+    # Registered, not started: the end of this script opens the app, which
+    # hands itself over to the service (or opens Setup when asked to).
+    say "registering weft to start at login"
+    "$BINDIR/weftctl" service install --app "$APPDIR/WeftBar.app" --no-start || true
+    # Loading the service starts it (RunAtLoad); the open below then either
+    # finds it running or starts it.
 fi
 
 case ":$PATH:" in
@@ -319,13 +326,7 @@ case ":$PATH:" in
        echo "  export PATH=\"$BINDIR:\$PATH\"" ;;
 esac
 
-# Give weftd a moment to initialize its socket before WeftBar asks it anything.
-sleep 1
 
-if [ "${WEFT_NO_SERVICE:-0}" != 1 ]; then
-    say "health check"
-    "$BINDIR/weftctl" doctor || true
-fi
 
 # ------------------------------------------------------------------- finish
 
@@ -339,11 +340,13 @@ macOS identifies an unsigned binary by its contents, so as far as Privacy &
 Security is concerned this is a NEW program — the Accessibility and Input
 Monitoring switches you granted before do not carry over.
 
-The weftd row may still LOOK enabled while being denied. If so, toggle it
-off and on again:
+Since 0.9.25 weft is ONE app: the engine runs inside WeftBar, so the
+permissions now belong to WeftBar (a weftd row in System Settings is left
+over and can be removed with −). If the WeftBar row LOOKS enabled but weft
+cannot move windows, toggle it off and on again:
 
-  System Settings > Privacy & Security > Accessibility     > weftd
-  System Settings > Privacy & Security > Input Monitoring  > weftd
+  System Settings > Privacy & Security > Accessibility     > WeftBar
+  System Settings > Privacy & Security > Input Monitoring  > WeftBar
 
 Setup opens by itself when anything is missing.
 --------------------------------------------------------------------------
@@ -351,14 +354,14 @@ EOF
 else
     cat <<'EOF'
 --------------------------------------------------------------------------
-Three permissions, and ALL belong to `weftd` — the engine — not to WeftBar,
-the menu-bar app you can see. macOS grants these per binary.
+Three permissions, all for WeftBar — weft is one app, and the engine runs
+inside it.
 
   Accessibility     moving, resizing and focusing windows
   Input Monitoring  keybinds and mouse gestures
   Screen Recording  reading window titles, for rules and the switcher
 
-Setup opens each pane in turn. In each one, find the row named `weftd` and
+Setup opens each pane in turn. In each one, find the row named `WeftBar` and
 turn its switch on — and if it is ALREADY on, turn it off and on again.
 Weft notices within a second; nothing needs restarting.
 --------------------------------------------------------------------------
@@ -367,7 +370,7 @@ fi
 
 echo
 echo "Check status:   weftctl doctor"
-echo "Settings:       the WeftBar menu-bar icon › Settings…  (or: open -a WeftBar --args --settings, with WeftBar quit)"
+echo "Settings:       the WeftBar menu-bar icon › Settings…  (or: open -a WeftBar --args --settings)"
 # Not a curl one-liner: uninstall.sh needs lib-agents.sh beside it to put the
 # user's own yabai/skhd launchd agents back by the labels it recorded.
 if [ -f "$STAGE/uninstall.sh" ]; then

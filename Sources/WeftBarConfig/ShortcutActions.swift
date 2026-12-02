@@ -266,6 +266,12 @@ public enum ActionCatalog {
         // Layout
         fixed("balance", .layout, "equal.square", "Even out the windows",
               "Make every split on this workspace equal.", command: "balance", phrase: "even out the windows"),
+        fixed("refresh", .layout, "arrow.triangle.2.circlepath", "Refresh the layout",
+              "Put every window back in its tile, after something knocked the layout out of shape.",
+              command: "refresh", phrase: "refresh the layout"),
+        fixed("refresh-reset", .layout, "arrow.counterclockwise", "Reset the layout",
+              "Refresh, and also even out every split and leave zoom-fullscreen.",
+              command: "refresh reset", phrase: "reset the layout"),
         fixed("flip", .layout, "rectangle.split.2x1", "Flip the split",
               "Side by side becomes one above the other.", command: "window toggle split", also: ["split toggle", "split flip"], phrase: "flip the split"),
         one("split", .layout, "rectangle.split.2x1.fill", "Choose how the next window splits",

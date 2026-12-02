@@ -49,13 +49,19 @@ public final class LiveAnimator: @unchecked Sendable {
 
     // MARK: Tuning
 
-    /// Shuttle's spring: ω = 26 rad/s, about a quarter of a second to arrive.
-    static let omega = 26.0
-    /// Close enough to call it there: the remaining motion is under a point
-    /// and slow. Without this the tail of the spring is a run of sub-point
-    /// steps, and every one would be another relayout of the window.
-    static let settleDistance = 1.0
-    static let settleSpeed = 20.0
+    /// The spring's natural frequency, rad/s. Shuttle's 26 is the default:
+    /// about a quarter of a second to arrive. `placement-stiffness` sets it.
+    public var stiffness: Double {
+        get { lock.withLock { _stiffness } }
+        set { lock.withLock { _stiffness = min(max(newValue, 5), 120) } }
+    }
+    private var _stiffness = 26.0
+    /// Close enough to call it there. Tighter than it was (1 pt, 20 pt/s):
+    /// steps are posted rounded to whole points, so the slow tail costs no
+    /// extra writes, and stopping early showed as a last small jump onto the
+    /// exact frame. Shuttle settles at 0.25 pt and 5 pt/s.
+    static let settleDistance = 0.5
+    static let settleSpeed = 10.0
     /// A spring that somehow has not settled by now (a target that keeps
     /// moving away) is ended: the protocol write puts the window there.
     static let maxDuration = 0.8
@@ -145,7 +151,7 @@ public final class LiveAnimator: @unchecked Sendable {
             let dt = min(max(now - lastTick, 0), 1.0 / 30)
             lastTick = now
             for (wid, var t) in tracks {
-                let done = Self.step(&t.current, toward: t.target, velocity: &t.velocity, dt: dt)
+                let done = Self.step(&t.current, toward: t.target, velocity: &t.velocity, dt: dt, omega: _stiffness)
                     || now - t.started > Self.maxDuration
                 if done {
                     callbacks += t.settles
@@ -181,7 +187,9 @@ public final class LiveAnimator: @unchecked Sendable {
 
     /// One step of a critically damped spring on each of the four channels.
     /// True once it is there, with `current` snapped to `target`.
-    static func step(_ current: inout CGRect, toward target: CGRect, velocity v: inout Velocity, dt: Double) -> Bool {
+    static func step(
+        _ current: inout CGRect, toward target: CGRect, velocity v: inout Velocity, dt: Double, omega: Double = 26
+    ) -> Bool {
         let w = omega
         let e = exp(-w * dt)
         func channel(_ cur: CGFloat, _ goal: CGFloat, _ vel: Double) -> (CGFloat, Double) {

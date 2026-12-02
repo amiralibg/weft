@@ -53,6 +53,9 @@ public struct DaemonEvent: Codable, Sendable, Equatable {
         /// A keybind or gesture asked for something and weft could not do
         /// it. `title` is the command, `message` why.
         case commandFailed
+        /// weft.toml was saved and reloaded. `title` is "ok" or "error",
+        /// `message` what was loaded or what is wrong with the file.
+        case configReloaded
     }
 
     public var kind: Kind

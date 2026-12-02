@@ -69,7 +69,7 @@ jobs:
       - name: Nothing links SkyLight
         run: |
           set -euo pipefail
-          for b in weftd weftctl weft-bar; do
+          for b in weftctl weft-bar; do
             if otool -L ".build/debug/$b" | grep -q SkyLight; then
               echo "::error::$b links SkyLight. Declare the symbol in SkyLightShim.h with WEFT_PRIVATE_FN instead."
               exit 1

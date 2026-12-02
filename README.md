@@ -52,9 +52,19 @@ ships them, and System Integrity Protection left exactly as it is.
 - **Multi-display** — spaces are tiled in *their own* display's rect, and
   `west`/`east` pick the display geometrically rather than by arrangement index.
 - **Mouse** — drag the border between two tiled windows to resize them, with no
-  modifier and no mode; hold a modifier to drag a window by its body. Weft
-  claims a plain click only when it lands on a border, so every other click
-  reaches the app untouched.
+  modifier and no mode. Hold the modifier (`⌥`) and drag a tiled window by its
+  body to rearrange: it follows the pointer, and a highlight shows where it
+  lands — the middle of another tile trades places with it, an edge joins it on
+  that side. Weft claims a plain click only when it lands on a border, so every
+  other click reaches the app untouched.
+- **Respects your hand** — resize a tiled window by its own edge and the split
+  follows, the neighbour making room. Drag one by its title bar and it goes
+  back to its tile, unless you drop it on another display, where it joins that
+  display's desktop. An app that keeps moving its own window out of its tile
+  is put back a few times and then left alone, instead of fought for ever.
+- **Refresh Layout** (`⌥⇧0`, or the menu) — every window back in its tile after
+  something knocked the layout out of shape; `refresh reset` (⌥ in the menu)
+  also evens out every split.
 - **Knows a popup when it sees one** — a dialog, a window the app refuses to
   resize, or a small frameless panel with no title-bar buttons is floated rather
   than given a slot. That is what an Electron app's floating call widget is, and
@@ -64,10 +74,14 @@ ships them, and System Integrity Protection left exactly as it is.
   gets the room it needs from its neighbours, instead of hanging off the
   screen. Weft learns the floor from the window itself; your split ratios are
   untouched, so the room goes back when the window does.
-- **A menu-bar app** with a visual settings editor, a searchable keybinding
-  cheatsheet (`⌘K`), and a window switcher (`⌃⌥Space`). **Quit Weft** stops
-  tiling and keybinds along with the icon; opening WeftBar starts them again.
-  Hold `⌥` for **Quit Menu Bar Only**, which leaves weft tiling.
+- **One app.** WeftBar *is* weft: the engine that tiles and runs your keybinds
+  lives inside it, with one set of permissions and one thing to quit. The menu
+  bar shows the desktop's layout in miniature (the focused window filled in),
+  its name, the key mode you are in, and a brief ↻ when a saved config
+  reloads. A visual settings editor, a searchable keybinding cheatsheet (`⌘K`),
+  and a window switcher (`⌃⌥Space`) come with it. **Quit Weft** stops
+  everything; opening WeftBar starts it again, and a crash brings it back by
+  itself.
 
 Weft is young, and it asks for real system permissions to do its job. The design
 notes in [`docs/DESIGN.md`](docs/DESIGN.md) are candid about what is solved, what
@@ -84,8 +98,8 @@ curl -fsSL --retry 5 --retry-all-errors \
 ```
 
 That downloads the [latest release](https://github.com/amiralibg/weft/releases/latest),
-verifies its checksum, installs `weftd` and `weftctl` into `~/.local/bin` and
-`WeftBar.app` into `~/Applications`, seeds a config, registers the launchd
+verifies its checksum, installs `WeftBar.app` into `~/Applications` and
+`weftctl` into `~/.local/bin`, seeds a config, registers the login
 service, and opens Setup. No toolchain, no compile.
 
 **Without a terminal:** download `WeftBar-<version>.zip` from the
@@ -137,7 +151,7 @@ account behind it. Two consequences worth knowing up front:
   thing in it you should read before piping it to a shell.
 - macOS identifies an *unsigned* binary by its **contents**, so every new build
   would be a different program as far as Privacy & Security is concerned — and
-  an update would drop weftd's grants while leaving the switches in System
+  an update would drop weft's grants while leaving the switches in System
   Settings visibly on, granting nothing. `install.sh` avoids this by creating
   one self-signed code-signing identity on first run (kept in its own keychain,
   no password prompt) and signing every binary with it. The permission is then
@@ -205,9 +219,9 @@ The design, and what it measured, is in [`docs/NATIVE.md`](docs/NATIVE.md).
 
 ## Permissions
 
-Weft needs three macOS privacy permissions, and **all belong to `weftd`** — the
-engine — not to the `WeftBar` menu-bar app you can see. macOS grants these per
-binary, so granting them to WeftBar does nothing at all.
+Weft needs three macOS privacy permissions, all for **WeftBar** — weft is one
+app, and the engine runs inside it. (Before 0.9.25 they belonged to a separate
+`weftd`; a leftover `weftd` row in System Settings can be removed with **−**.)
 
 | Permission | What it is for | Required |
 |---|---|---|
@@ -216,12 +230,12 @@ binary, so granting them to WeftBar does nothing at all.
 | **Screen Recording** | Reading window titles — rules, switcher, sketchybar | Yes |
 
 Screen Recording is not about recording. Without it macOS redacts
-`kCGWindowName` for every window `weftd` does not own, so every title comes back
+`kCGWindowName` for every window weft does not own, so every title comes back
 empty: title-matching rules stop matching, and the switcher lists blank rows.
 
 The Setup window takes you through them one at a time. At each step macOS may
 ask first — choose **Open System Settings** — and then you find the row named
-**weftd** and turn its switch on. Weft notices within a second and moves itself
+**WeftBar** and turn its switch on. Weft notices within a second and moves itself
 along. Nothing needs restarting.
 
 In practice you will often only be asked for Accessibility. macOS lets a
@@ -231,12 +245,10 @@ moves past it rather than claiming you granted it. Turning it on as well is
 harmless if you would rather have it explicit.
 
 macOS only lists an app after the app asks, and asking is what shows its
-dialog. So `weftd` never asks on its own — Setup asks at the step you are on,
+dialog. So weft never asks on its own — Setup asks at the step you are on,
 which is why the dialog appears right after you click and never out of nowhere.
-If a `weftd` row still isn't there, the Setup window's "No weftd row in the
-list?" section reveals the binary in Finder and copies its path —
-`~/.local/bin` is a hidden directory, so the pane's `+` browser cannot reach it
-on its own.
+If a WeftBar row still isn't there, the Setup window's "No WeftBar row in the
+list?" section shows the app in Finder so you can drag it onto the list.
 
 Reopen it any time from the menu-bar icon → **Permissions…**, or:
 
@@ -402,7 +414,7 @@ its commands in order:
 
 ## Command line
 
-`weftctl` drives a running `weftd` over a Unix socket. Every keybind is just one
+`weftctl` drives the running weft over a Unix socket. Every keybind is just one
 of these commands.
 
 ```bash
@@ -410,7 +422,7 @@ weftctl focus east                  # same thing your keybind does
 weftctl space focus 3
 weftctl exec 'screencapture -i -c'  # run a shell command
 weftctl space layout float
-weftctl query state                 # JSON: the world as weftd sees it
+weftctl query state                 # JSON: the world as weft sees it
 weftctl query windows
 weftctl subscribe --all             # live event stream
 weftctl doctor                      # health check: permissions, config, helpers
@@ -448,7 +460,7 @@ show-inactive = true     # false borders only the focused window
 ```
 
 Weft does not draw borders. [JankyBorders](https://github.com/FelixKratz/JankyBorders)
-does: weftd starts `borders`, restarts it if it dies (`supervise = false` turns
+does: weft starts `borders`, restarts it if it dies (`supervise = false` turns
 that off), and passes it the keys above. Every key applies live, from Settings
 or the file, without restarting either program. `args` is passed through
 unchanged for anything weft does not model — `gradient(...)` colours,
@@ -464,7 +476,7 @@ round), because JankyBorders has no numeric radius.
 ## Building from source
 
 ```bash
-swift build -c release      # weftd, weftctl, weft-bar
+swift build -c release      # weft-bar (the app, engine included) and weftctl
 swift test                  # no window manager required
 ./scripts/build-app.sh      # bundles build/WeftBar.app
 ```
@@ -532,14 +544,14 @@ What it removes:
 
 | | Kept without `--purge` |
 |---|---|
-| The engine (`~/.local/bin/weftd`, `weftctl`) and its login service | |
+| `weftctl`, the login service, and any 0.9.24 `weftd` left behind | |
 | WeftBar.app, wherever it is | |
 | Logs and temporary files | |
 | Your settings (`~/.config/weft`) | ✓ — a reinstall picks up where you left off |
 | Weft's signing identity | ✓ — a reinstall keeps its permissions |
 | Weft's rows in Privacy & Security | ✓ |
 
-macOS sometimes keeps a `weftd` row in Privacy & Security after a purge; select
+macOS sometimes keeps a `WeftBar` (or old `weftd`) row in Privacy & Security after a purge; select
 it and press **−** to clear it.
 
 ## Layout of the repo
@@ -550,7 +562,7 @@ it and press **−** to clear it.
 | `Sources/WeftPlatform` | Accessibility, SkyLight, spaces, displays, permissions. |
 | `Sources/WeftConfig` | TOML parsing and validation of `weft.toml`. |
 | `Sources/WeftInput` | The event tap, chord matching and modes. |
-| `Sources/weftd` | The daemon. |
+| `Sources/WeftEngine` | The engine: tiling, keybinds, the socket. Hosted by WeftBar. |
 | `Sources/weftctl` | The CLI. |
 | `Sources/weft-bar` | The menu-bar app, Settings, cheatsheet, switcher. |
 | `docs/DESIGN.md` | Why things are the way they are, including the mistakes. |

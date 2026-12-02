@@ -28,6 +28,11 @@ public enum Command: Sendable, Equatable {
     case split(ContainerLayout)
     case insertion(Tree.InsertionMode)
     case balance
+    /// Put everything back in order: forget closed windows, re-read the
+    /// displays, and write every visible tile again — windows an app was
+    /// allowed to keep out of their slot included. `reset` also evens out
+    /// every split and leaves zoom-fullscreen (Shuttle's `refresh reset`).
+    case refresh(reset: Bool)
     // Stack containers (M3).
     case stack(StackCommand)
     // Native spaces (M4).
@@ -274,6 +279,12 @@ extension Command {
             }
         case "balance":
             return .balance
+        case "refresh":
+            switch parts.count {
+            case 1: return .refresh(reset: false)
+            case 2 where parts[1] == "reset": return .refresh(reset: true)
+            default: throw CommandParseError.badArgs(input)
+            }
         case "space":
             guard parts.count >= 3 else { throw CommandParseError.badArgs(input) }
             switch parts[1] {

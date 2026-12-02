@@ -107,15 +107,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         state.onCommandFailed = { command, message in
             Toast.shared.show(Toast.headline(for: command), message)
         }
-        state.start()
+        // A saved weft.toml says so beside the desktop's name, as Shuttle's
+        // does; a file weft could not load says what is wrong with it.
+        state.onConfigReloaded = { [weak self] ok, message in
+            if ok {
+                self?.flash("↻")
+            } else {
+                Toast.shared.show("weft.toml was not loaded", message + " — weft keeps the last good version.")
+            }
+        }
         updateTitle()
         FocusSinkWindow.shared.install()
-
-        // Quit Weft stopped the engine; opening WeftBar is how it comes back.
-        Task { @MainActor in
-            await Task.detached { EngineService.startIfStopped() }.value
-            self.state.refresh()
-        }
 
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(spaceChanged),
@@ -126,10 +128,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         checkForUpdate()
 
+        // The engine, unless this app has to put weft in place first: on a
+        // fresh machine (Setup's install page, where the user presses the
+        // button) or after the app was replaced by a newer one. Either ends
+        // in a relaunch, so starting the engine now would only start it twice.
+        Task { @MainActor in
+            let needsInstall = await Task.detached { EngineInstaller.needsInstall() }.value
+            if needsInstall {
+                let installed = FileManager.default.isExecutableFile(
+                    atPath: EngineInstaller.binDir.appendingPathComponent("weftctl").path
+                )
+                guard installed else {
+                    // First run: say what is about to happen and let them
+                    // press the button — it registers a login service and can
+                    // pause yabai/skhd, which is not something to do unasked.
+                    OnboardingWindowController.shared.showInstall()
+                    return
+                }
+                // An update. Replacing the app *was* the decision; catching
+                // up is not worth a question. Only a failure is.
+                let outcome = await EngineInstaller.install(step: { _ in })
+                if outcome.ok {
+                    EngineHost.relaunch()
+                    return
+                }
+                // Run what we have rather than nothing, and say so.
+                OnboardingWindowController.shared.showInstall()
+            }
+            self.startEngine(windowArgs: !needsInstall)
+        }
+    }
+
+    /// The engine first, then everything that talks to it.
+    private func startEngine(windowArgs: Bool) {
+        EngineHost.start()
+        state.start()
+
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(showRequestedWindow(_:)),
+            name: EngineHost.showNotification, object: nil
+        )
+        guard windowArgs else { return }
         // `open -a WeftBar --args --settings` / `--setup`. The menu-bar icon
         // is the normal way in, but a support answer that begins "click the
-        // icon, then…" is not one you can paste into a terminal.
-        let args = CommandLine.arguments
+        // icon, then…" is not one you can paste into a terminal. A second
+        // copy opened that way passes its request here (`EngineHost`).
+        var args = CommandLine.arguments
+        if let pending = EngineHost.takePendingWindowRequest() { args.append(pending) }
         if args.contains("--settings") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 ConfigEditorWindowController.shared.show()
@@ -148,40 +193,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
-
         // First-run gate: permissions until onboarded, then stay quiet.
-        // Async because the decision needs an answer from weftd, and at login
-        // weftd may still be starting — blocking the main thread on that gave
-        // a menu bar that appears late, and giving up on it gave a Setup
-        // window that reappears forever.
         Task { @MainActor in
-            // The engine this app carries goes in first. A fresh machine has
-            // no weftd to grant anything to, and an app that was updated by
-            // replacing it is running against an older engine until it does.
-            let needsInstall = await Task.detached { EngineInstaller.needsInstall() }.value
-            if needsInstall {
-                let installed = FileManager.default.isExecutableFile(
-                    atPath: EngineInstaller.binDir.appendingPathComponent("weftctl").path
-                )
-                guard installed else {
-                    // First run: say what is about to happen and let them
-                    // press the button — it starts a login service and pauses
-                    // yabai/skhd, which is not something to do unannounced.
-                    OnboardingWindowController.shared.showInstall()
-                    return
-                }
-                // An update. Replacing the app *was* the decision; catching
-                // the engine up is not worth a question. Only a failure is.
-                let outcome = await EngineInstaller.install(step: { _ in })
-                self.state.refresh()
-                guard outcome.ok else {
-                    OnboardingWindowController.shared.showInstall()
-                    return
-                }
-            }
             guard await OnboardingWindowController.shouldShow() else { return }
             OnboardingWindowController.shared.show()
         }
+    }
+
+    @objc private func showRequestedWindow(_ note: Notification) {
+        _ = EngineHost.takePendingWindowRequest()
+        switch note.object as? String {
+        case "--setup": OnboardingWindowController.shared.show()
+        case "--cheatsheet": CheatsheetWindowController.shared.show()
+        default: ConfigEditorWindowController.shared.show()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // Layouts saved, borders stopped: Quit Weft means no weft on screen.
+        EngineHost.stop()
+    }
+
+    /// Opening the app again while it runs (Finder, Spotlight, `open`)
+    /// opens Settings: there is no other window to bring forward.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { ConfigEditorWindowController.shared.show() }
+        return true
     }
 
     private func installKeybindings() {
@@ -249,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.title = " —"
             button.image = NSImage(
                 systemSymbolName: "exclamationmark.triangle",
-                accessibilityDescription: "weftd not responding"
+                accessibilityDescription: "weft engine not responding"
             )
             button.image?.isTemplate = true
             button.imagePosition = .imageLeading
@@ -257,15 +294,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let current = state.currentSpace {
             let name = current.label.isEmpty ? "\(current.id)" : current.label
-            button.title = " \(name)"
-            button.image = state.needsRestart
-                ? Self.restartIcon()
-                : Self.layoutIcon(current.layout)
+            var title = " \(name)"
+            // A mode is a different keyboard: say which, as Shuttle does.
+            if state.mode != "default" { title += " · \(state.mode.uppercased())" }
+            if let flashText { title += " \(flashText)" }
+            button.title = title
+            if state.needsRestart {
+                button.image = Self.restartIcon()
+            } else if current.layout == "float" {
+                button.image = Self.layoutIcon("float")
+            } else if let tiles = state.tiles, !tiles.isEmpty {
+                button.image = Self.layoutGlyph(tiles, focused: state.focusedWindow)
+            } else {
+                button.image = Self.emptyGlyph()
+            }
+            let count = current.windows.count
+            button.toolTip = "weft — \(name): "
+                + (count == 0 ? "no windows" : count == 1 ? "1 window" : "\(count) windows")
+                + (state.mode != "default" ? ", \(state.mode) mode" : "")
         } else {
             button.title = " —"
             button.image = Self.layoutIcon(nil)
+            button.toolTip = "weft"
         }
         button.imagePosition = .imageLeading
+    }
+
+    // MARK: Menu-bar glyph
+
+    private var flashText: String?
+    private var flashClear: DispatchWorkItem?
+
+    /// Show `text` beside the desktop's name for a moment: the answer to a
+    /// reload or a refresh, where nothing else on screen would change.
+    func flash(_ text: String) {
+        flashText = text
+        updateTitle()
+        flashClear?.cancel()
+        let clear = DispatchWorkItem { [weak self] in
+            self?.flashText = nil
+            self?.updateTitle()
+        }
+        flashClear = clear
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: clear)
+    }
+
+    /// The showing desktop's layout in miniature: every tile outlined, the
+    /// focused one filled. A template image, so it inverts with the menu bar.
+    private static func layoutGlyph(_ tiles: [BarTile], focused: WindowID?) -> NSImage {
+        let size = NSSize(width: 21, height: 14)
+        let image = NSImage(size: size, flipped: true) { rect in
+            let area = rect.insetBy(dx: 1, dy: 1)
+            for tile in tiles {
+                var r = NSRect(
+                    x: area.minX + tile.x * area.width, y: area.minY + tile.y * area.height,
+                    width: tile.width * area.width, height: tile.height * area.height
+                ).insetBy(dx: 0.75, dy: 0.75)
+                guard r.width > 1, r.height > 1 else { continue }
+                let path = NSBezierPath(roundedRect: r, xRadius: 1.5, yRadius: 1.5)
+                NSColor.black.set()
+                if tile.id == focused {
+                    path.fill()
+                } else {
+                    r = r.insetBy(dx: 0.5, dy: 0.5)
+                    let outline = NSBezierPath(roundedRect: r, xRadius: 1.25, yRadius: 1.25)
+                    outline.lineWidth = 1
+                    outline.stroke()
+                }
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "\(tiles.count) tiled window\(tiles.count == 1 ? "" : "s")"
+        return image
+    }
+
+    /// A desktop with nothing on it: the screen's outline, dashed.
+    private static func emptyGlyph() -> NSImage {
+        let image = NSImage(size: NSSize(width: 21, height: 14), flipped: true) { rect in
+            let path = NSBezierPath(roundedRect: rect.insetBy(dx: 1.5, dy: 1.5), xRadius: 2, yRadius: 2)
+            path.lineWidth = 1
+            path.setLineDash([2, 1.5], count: 2, phase: 0)
+            NSColor.black.set()
+            path.stroke()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "empty desktop"
+        return image
     }
 
     /// Replaces the layout glyph while a restart is pending, so the one thing
@@ -289,7 +405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if state.needsRestart {
             let item = NSMenuItem(
-                title: "Restart engine to finish setup",
+                title: "Restart Weft to finish setup",
                 action: #selector(restartForPermissions), keyEquivalent: ""
             )
             item.target = self
@@ -298,7 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             menu.addItem(item)
             let note = NSMenuItem(
-                title: "Permissions were granted after weftd started.",
+                title: "Permissions were granted after weft started.",
                 action: nil, keyEquivalent: ""
             )
             note.isEnabled = false
@@ -337,7 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let spaces = state.spaces
         guard state.daemonUp != false, !spaces.isEmpty else {
-            let item = NSMenuItem(title: "weftd not responding", action: nil, keyEquivalent: "")
+            let item = NSMenuItem(title: "Engine not responding", action: nil, keyEquivalent: "")
             item.isEnabled = false
             menu.addItem(item)
             addControls(menu)
@@ -416,6 +532,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             systemSymbolName: tiles ? "rectangle.split.2x1" : "macwindow.badge.plus", accessibilityDescription: nil
         )
         menu.addItem(floatWindowItem)
+
+        // Shuttle's Refresh Layout: every window back in its tile, for when
+        // something has knocked the layout out of shape. ⌥ for the reset that
+        // also evens out the splits.
+        let refreshItem = NSMenuItem(title: "Refresh Layout", action: #selector(refreshLayout), keyEquivalent: "")
+        refreshItem.target = self
+        refreshItem.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+        menu.addItem(refreshItem)
+        let resetItem = NSMenuItem(title: "Reset Layout", action: #selector(resetLayout), keyEquivalent: "")
+        resetItem.target = self
+        resetItem.keyEquivalentModifierMask = [.option]
+        resetItem.isAlternate = true
+        resetItem.image = NSImage(systemSymbolName: "arrow.counterclockwise", accessibilityDescription: nil)
+        resetItem.toolTip = "Refresh, and even out every split"
+        menu.addItem(resetItem)
 
         menu.addItem(.separator())
 
@@ -503,38 +634,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item)
         }
 
-        // Quit means weft, not just this icon: the engine stops too, so
-        // tiling and keybinds go with it. Opening WeftBar starts it again.
-        // Hold ⌥ for the old behaviour, the icon alone.
-        let quitItem = NSMenuItem(title: "Quit Weft", action: #selector(quitWeft), keyEquivalent: "q")
-        quitItem.target = self
+        // One app: quitting it stops tiling and keybinds. A clean quit is
+        // not a crash, so the login service leaves it stopped until it is
+        // opened again or the next login.
+        let quitItem = NSMenuItem(title: "Quit Weft", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quitItem.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
-        quitItem.toolTip = "Stop tiling and keybinds, and close the menu bar app"
+        quitItem.toolTip = "Stop tiling and keybinds"
         menu.addItem(quitItem)
-        let quitBarItem = NSMenuItem(
-            title: "Quit Menu Bar Only", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"
-        )
-        quitBarItem.keyEquivalentModifierMask = [.command, .option]
-        quitBarItem.isAlternate = true
-        quitBarItem.image = NSImage(systemSymbolName: "menubar.rectangle", accessibilityDescription: nil)
-        quitBarItem.toolTip = "Close the menu bar app and leave weft tiling"
-        menu.addItem(quitBarItem)
-    }
-
-    /// Stop the engine, then this app. The engine first and waited for: a
-    /// WeftBar that exits before `bootout` returns would leave weftd running
-    /// with nothing on screen to say so.
-    @objc private func quitWeft() {
-        Task { @MainActor in
-            await Task.detached { EngineService.stop() }.value
-            NSApp.terminate(nil)
-        }
     }
 
     @objc private func focusDesktop(_ sender: NSMenuItem) { send("space focus \(sender.tag)") }
     @objc private func setLayoutBSP() { send("space layout bsp") }
     @objc private func setLayoutFloat() { send("space layout float") }
     @objc private func toggleFloatWindow() { send("float toggle") }
+    @objc private func refreshLayout() { sendAndReport("refresh") }
+    @objc private func resetLayout() { sendAndReport("refresh reset") }
+
+    /// Run a command and flash its answer beside the menu-bar title.
+    private func sendAndReport(_ command: String) {
+        Task.detached(priority: .userInitiated) {
+            let reply = IPCClient.sendCommand(path: IPCPaths.socketPath(), command: command)
+            await MainActor.run {
+                if let reply, reply.ok {
+                    self.flash("✓")
+                } else {
+                    Toast.shared.show(Toast.headline(for: command), reply?.error ?? "weft did not answer")
+                }
+                self.state.refresh()
+            }
+        }
+    }
 
     private func send(_ command: String) {
         BarIPC.post(command)
@@ -543,12 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The one-click fix for a grant that landed after weftd was already up.
     @objc private func restartForPermissions() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            ConfigEditorWindowController.restartWeftCtl()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                self?.state.refresh()
-            }
-        }
+        EngineHost.relaunch()
     }
     @objc private func openSwitcher() {
         switcher.toggle()
@@ -638,18 +762,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func resyncAndRestart() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            if let url = ConfigEditorWindowController.weftctlURL() {
-                let proc = Process()
-                proc.executableURL = url
-                proc.arguments = ["service", "restart"]
-                try? proc.run()
-                proc.waitUntilExit()
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                self?.state.refresh()
-            }
-        }
+        EngineHost.relaunch()
     }
 }
 
@@ -663,6 +776,20 @@ if CommandLine.arguments.contains("--preview-setup") {
     MainActor.assumeIsolated { SnapshotRenderer.previewSetup() }
 }
 #endif
+
+// One weft at a time. A second copy — the login service starting while the
+// app is open, or a double-click LaunchServices did not route to the running
+// one — steps aside before it touches anything.
+if EngineHost.anotherInstanceRunning() {
+    fputs("weft: already running — this copy exits\n", stderr)
+    EngineHost.forwardWindowRequest(CommandLine.arguments)
+    exit(0)
+}
+// Opened by hand while the login service is registered to this app: let
+// launchd run it, so a crash brings weft back.
+if EngineHost.shouldHandOver(arguments: CommandLine.arguments) {
+    EngineHost.handOverToLaunchd()
+}
 
 let app = NSApplication.shared
 let delegate = AppDelegate()

@@ -27,7 +27,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 BINDIR="${PREFIX:-$HOME/.local}/bin"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/weft"
 SOCKET="${TMPDIR:-/tmp/}weft-${USER:-$(id -un)}.sock"
-PLIST="$HOME/Library/LaunchAgents/com.weft.weftd.plist"
+PLIST="$HOME/Library/LaunchAgents/com.weft.app.plist"
+# Before 0.9.25 the engine was a separate daemon with its own service.
+LEGACY_PLIST="$HOME/Library/LaunchAgents/com.weft.weftd.plist"
 KEYCHAIN="$HOME/Library/Keychains/weft-signing.keychain-db"
 
 say() { printf '==> %s\n' "$*"; }
@@ -54,20 +56,22 @@ if [ "$DRY" = 0 ] && [ -x "$BINDIR/weftctl" ]; then
     "$BINDIR/weftctl" rescue >/dev/null 2>&1 || true
 fi
 
-say "Stopping the engine"
-if [ "$DRY" = 1 ]; then
-    /bin/launchctl print "gui/$(id -u)/com.weft.weftd" >/dev/null 2>&1 \
-        && echo "    would stop the com.weft.weftd login service"
-else
-    /bin/launchctl bootout "gui/$(id -u)/com.weft.weftd" >/dev/null 2>&1 || true
-    killall weftd >/dev/null 2>&1 || true
-fi
-remove "$PLIST"
-
-say "Quitting the menu bar app"
+say "Stopping weft"
+for label in com.weft.app com.weft.weftd; do
+    if [ "$DRY" = 1 ]; then
+        /bin/launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 \
+            && echo "    would stop the $label login service"
+    else
+        # bootout sends SIGTERM: weft saves its layouts and exits. Run from
+        # the app this stops the app too, and this script carries on (the
+        # service abandons its process group).
+        /bin/launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+    fi
+done
 if [ "$DRY" = 0 ]; then
-    killall WeftBar weft-bar >/dev/null 2>&1 || true
+    killall weftd WeftBar weft-bar >/dev/null 2>&1 || true
 fi
+remove "$PLIST" "$LEGACY_PLIST"
 
 # Earlier versions paused other tools when they were installed, and recorded
 # exactly which ones. Put those back, and only those. A Mac weft never paused
@@ -88,7 +92,7 @@ if [ -s "$STATE/displaced-agents" ]; then
     done
 fi
 
-say "Removing the engine"
+say "Removing the command line"
 remove "$BINDIR/weftd" "$BINDIR/weftctl" "$BINDIR/weft-bar" \
     "$BINDIR/.weftd.new" "$BINDIR/.weftctl.new"
 
@@ -140,15 +144,15 @@ if [ "$PURGE" = 1 ]; then
             tccutil reset All "$id" >/dev/null 2>&1 || true
         fi
     done
-    [ "$DRY" = 0 ] && echo "    if a weftd row is still listed in System Settings, select it and press −"
+    [ "$DRY" = 0 ] && echo "    if a WeftBar or weftd row is still listed in System Settings, select it and press −"
 else
     echo "    kept your settings (~/.config/weft) and the signing identity, so a"
     echo "    reinstall picks up where you left off — run with --purge to remove them too"
 fi
 
 if [ "$DRY" = 0 ]; then
-    if pgrep -x weftd >/dev/null 2>&1; then
-        echo "WARNING: weftd is still running"
+    if pgrep -x weftd >/dev/null 2>&1 || pgrep -x WeftBar >/dev/null 2>&1; then
+        echo "WARNING: weft is still running"
     else
         say "Weft is removed"
     fi

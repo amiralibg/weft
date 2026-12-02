@@ -20,11 +20,11 @@ func usage() -> Never {
           weftctl logs [-n N] [-f]     # the daemon's log, for a bug report
           weftctl rescue               # bring back windows stranded off every display
           weftctl bench <cmd> [-n N]   # latency benchmark, histogram, daemon phases
-          weftctl bench idle [secs]    # weftd's CPU and memory while nothing happens
+          weftctl bench idle [secs]    # weft's CPU and memory while nothing happens
           weftctl trace reset          # clear the daemon's phase samples
           weftctl migrate [--write]    # migrate yabai/skhd configuration
           weftctl config tidy                   # drop settings weft no longer reads
-          weftctl service <install|uninstall|start|stop|restart|status>
+          weftctl service <install [--app <path>]|uninstall|start|stop|restart|status>
           weftctl --version
         """,
         stderr
@@ -92,7 +92,7 @@ if args[0] == "service" {
         exit(2)
     }
     switch args[1] {
-    case "install": ServiceManager.install()
+    case "install": ServiceManager.install(args: args)
     case "uninstall": ServiceManager.uninstall()
     case "start": ServiceManager.start()
     case "stop": ServiceManager.stop()
@@ -162,7 +162,7 @@ if args[0] == "subscribe" {
     setlinebuf(stdout)
     let ok = IPCClient.subscribe(path: path, command: text) { print($0) }
     if !ok {
-        fputs("weftctl: no daemon at \(path) — is weftd running?\n", stderr)
+        fputs("weftctl: no daemon at \(path) — is weft running?\n", stderr)
         exit(1)
     }
     exit(0)
@@ -186,5 +186,5 @@ if args.count == 2, args[0] == "query",
     localQuery(args[1])
 }
 
-fputs("weftctl: no daemon at \(path) — is weftd running?\n", stderr)
+fputs("weftctl: no daemon at \(path) — is weft running?\n", stderr)
 exit(1)

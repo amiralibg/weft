@@ -9,15 +9,14 @@ import WeftBarConfig
 
 // First-run Setup: the permissions gate, as a three-page flow.
 //
-// Every permission shown belongs to **weftd**, read back over the socket.
-// WeftBar needs none of them itself — its hotkeys are Carbon
-// `RegisterEventHotKey` and every window it lists comes from the daemon. TCC is
-// per binary, so a check WeftBar runs on itself answers a different question
-// than the one that matters, and this window used to ask exactly that one.
+// Every permission shown belongs to WeftBar: since 0.9.25 the engine runs in
+// this app, so the grants that make weft work are this app's own. They are
+// still read back over the socket, from the engine, which is the part that
+// knows whether its event tap is actually live.
 
 // MARK: - Model
 
-/// weftd's own TCC status. Only the daemon can answer for the daemon.
+/// The engine's own TCC status — this app's, since the engine runs in it.
 struct DaemonPermissions: Decodable, Equatable {
     var binary: String
     var accessibility: Bool
@@ -180,9 +179,7 @@ final class SetupModel: ObservableObject {
 
     /// Path the user would have to add by hand — the Reveal fallback only.
     var weftdPath: String {
-        perms?.binary
-            ?? FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".local/bin/weftd").path
+        perms?.binary ?? Bundle.main.bundlePath
     }
 
     /// The switch in System Settings, as TCC has it. What the user did.
@@ -388,14 +385,11 @@ final class SetupModel: ObservableObject {
             }
             guard let self else { return }
             if outcome.ok {
-                // The service was just bootstrapped; give it a moment to open
-                // its socket before the permissions page asks it anything.
-                _ = await OnboardingWindowController.awaitDaemon()
-                self.installing = false
-                self.refresh()
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                    self.page = .welcome
-                }
+                // The app may have just been re-signed with this Mac's own
+                // identity, and the login service now starts it: come back
+                // as that copy. Setup reopens by itself (not onboarded yet).
+                self.installStep = "Restarting weft"
+                EngineHost.relaunch()
             } else {
                 self.installing = false
                 let lines = outcome.log.split(separator: "\n").map(String.init)
@@ -563,27 +557,12 @@ final class SetupModel: ObservableObject {
         try? "onboarded".write(
             to: OnboardingWindowController.flagURL, atomically: true, encoding: .utf8
         )
-        Task.detached(priority: .userInitiated) {
-            ConfigEditorWindowController.restartWeftCtl()
-            // Wait for the daemon to answer again before handing over.
-            //
-            // `launchctl kickstart -k` returns the moment it has signalled, so
-            // for a second or so after this there is no socket to talk to. The
-            // relaunched WeftBar used to ask straight into that gap, read the
-            // silence as "permissions missing", and reopen Setup — on a
-            // machine where everything was already granted. Finish, relaunch,
-            // "Everything is granted", Finish: the loop had no exit, because
-            // nothing about it depended on the permissions at all.
-            _ = await OnboardingWindowController.awaitDaemon()
-            await MainActor.run {
-                // Relaunch so hotkeys re-register under the new grants.
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-                proc.arguments = ["-n", Bundle.main.bundlePath]
-                try? proc.run()
-                NSApp.terminate(nil)
-            }
-        }
+        // Relaunch so every grant made during Setup is live: macOS keeps the
+        // AX connections of a process that started untrusted untrusted for
+        // its lifetime. The engine is this app, so this is the whole restart,
+        // and the relaunched app asks its own engine — no socket gap to read
+        // as "permissions missing".
+        EngineHost.relaunch()
     }
 }
 
@@ -1205,7 +1184,7 @@ private struct InstallPage: View {
                 .frame(height: 170)
             VStack(spacing: 12) {
                 RevealText(text: "Install weft.", size: 54, weight: .bold, delay: 0.3)
-                Text("One click puts the engine in place. No terminal.")
+                Text("One click sets weft up. No terminal.")
                     .font(.system(size: 15))
                     .foregroundStyle(.white.opacity(0.62))
                     .arrive(after: 0.6)
@@ -1214,8 +1193,8 @@ private struct InstallPage: View {
             VStack(alignment: .leading, spacing: 16) {
                 FeatureRow(
                     symbol: "shippingbox",
-                    title: "The engine",
-                    text: "**weftd** and **weftctl** go in `~/.local/bin`, signed so macOS keeps their permissions when weft updates."
+                    title: "Signed for this Mac",
+                    text: "**WeftBar** is signed with this Mac's own identity, so macOS keeps its permissions when weft updates. **weftctl**, the command line, goes in `~/.local/bin`."
                 )
                 FeatureRow(
                     symbol: "doc.text",
@@ -1290,7 +1269,7 @@ private struct WelcomePage: View {
             }
             if model.daemonReachable {
                 HStack(spacing: 10) {
-                    Hint(symbol: "lock.shield", text: "Granted to weftd, the engine")
+                    Hint(symbol: "lock.shield", text: "Granted to WeftBar — the engine runs inside it")
                     Hint(symbol: "arrow.right.circle", text: "One pane at a time")
                     Hint(symbol: "bolt", text: "Noticed within a second")
                 }
@@ -1574,7 +1553,7 @@ private struct PermissionsPage: View {
             VStack(spacing: 12) {
                 Eyebrow(text: "Permissions").arrive(after: 0)
                 RevealText(text: "Let weft move your windows.", size: 36, delay: 0.05)
-                Text(.init("If macOS asks first, choose **Open System Settings**. Then find **weftd** in the list and turn its switch on. Setup moves along by itself as you do."))
+                Text(.init("If macOS asks first, choose **Open System Settings**. Then find **WeftBar** in the list and turn its switch on. Setup moves along by itself as you do."))
                     .font(.system(size: 14))
                     .foregroundStyle(.white.opacity(0.62))
                     .multilineTextAlignment(.center)
@@ -1669,7 +1648,7 @@ private struct BlockedDismissNotice: View {
         HStack(spacing: 10) {
             Image(systemName: "lock.fill")
                 .foregroundStyle(Color.weft)
-            Text("Weft cannot tile, resize or respond to a keybind until these are granted — so this window stays until they are. Quit WeftBar from the menu bar icon if you would rather stop here.")
+            Text("Weft cannot tile, resize or respond to a keybind until these are granted — so this window stays until they are. Quit Weft from the menu bar icon if you would rather stop here.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(.white.opacity(0.7))
                 .fixedSize(horizontal: false, vertical: true)
@@ -1861,7 +1840,7 @@ private struct PermissionCard: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.green)
                     .help(covered
-                        ? "Accessibility already lets weftd read your keybinds. Turning Input Monitoring on as well is optional."
+                        ? "Accessibility already lets weft read your keybinds. Turning Input Monitoring on as well is optional."
                         : "The switch is on in System Settings.")
                     .transition(.scale.combined(with: .opacity))
             } else if expanded {
@@ -1906,7 +1885,7 @@ private struct PermissionCard: View {
             // first time that is macOS's own dialog. Said first, because it
             // arrives first.
             Step(1, "If macOS asks, choose **Open System Settings**.")
-            Step(2, "Find the row named **weftd** in the list.")
+            Step(2, "Find the row named **WeftBar** in the list.")
             if model.showsStaleGrantWarning {
                 // The only instruction that works when the switch is
                 // already on. Telling someone to "turn it on" in that
@@ -1932,7 +1911,7 @@ private struct PermissionCard: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .bold))
                         .rotationEffect(.degrees(model.showsFallback ? 90 : 0))
-                    Text("No weftd row in the list?")
+                    Text("No WeftBar row in the list?")
                         .font(.system(size: 12, weight: .medium))
                     if model.isStuck && !model.showsFallback {
                         Chip(text: "Still waiting", tint: .orange)
@@ -1950,15 +1929,15 @@ private struct PermissionCard: View {
                     // picker will not browse to it. Dragging or ⌘⇧G are the
                     // only two ways in, and both need the path — which the
                     // reveal button puts on the clipboard on the way past.
-                    Step(1, "Click **Open folder with weftd** — Finder opens with the file selected and its path copied.")
-                    Step(2, "Drag **weftd** from that Finder window onto the list in System Settings.")
+                    Step(1, "Click **Show WeftBar in Finder** — Finder opens with the app selected and its path copied.")
+                    Step(2, "Drag **WeftBar** from that Finder window onto the list in System Settings.")
                     Step(3, "Or click **+** in the list, press **⌘⇧G**, and paste the path.")
 
                     HStack(spacing: 8) {
                         Button {
                             model.revealBinary()
                         } label: {
-                            Label("Open folder with weftd", systemImage: "folder")
+                            Label("Show WeftBar in Finder", systemImage: "folder")
                         }
                         Button {
                             model.copyPath()
@@ -2243,7 +2222,7 @@ private struct SummaryPill: View {
         .background(.white.opacity(0.05), in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.07), lineWidth: 1))
         .help(covered
-            ? "Accessibility already lets weftd read your keybinds. Turning Input Monitoring on as well is optional."
+            ? "Accessibility already lets weft read your keybinds. Turning Input Monitoring on as well is optional."
             : "")
     }
 }

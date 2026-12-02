@@ -263,3 +263,34 @@ weftctl query state > /tmp/weft-state.json  # attach
 
 The grep output tells us AX-control coverage (refuser strikes) and SA coverage
 on your machine; the state dump shows computed vs. visible geometry.
+
+## One app, and the Shuttle behaviours (0.9.25)
+
+Run after `./scripts/dev.sh` on a Mac that had 0.9.24:
+
+- [ ] `launchctl print gui/$UID/com.weft.weftd` fails (old agent gone) and
+      `~/.local/bin/weftd` does not exist; `weftctl service status` shows
+      `com.weft.app` ACTIVE, starting `~/Applications/WeftBar.app`.
+- [ ] Setup asks for permissions for **WeftBar**; after granting and Finish,
+      tiling and keybinds work. `weftctl doctor` reports WeftBar's grants.
+- [ ] Quit Weft from the menu: tiling and keybinds stop, nothing respawns.
+      Open WeftBar from Finder: it comes back (handed over to launchd —
+      `weftctl service status` shows the launchd pid).
+- [ ] `kill -9 $(pgrep -x WeftBar)`: weft comes back within ~10 s by itself.
+- [ ] `open -a WeftBar --args --settings` while running opens Settings in the
+      running copy; no second menu-bar icon.
+- [ ] Resize a tiled window by its outer-facing edge next to a neighbour (with
+      `mouse-border-resize = false`, or at a corner): the size is kept, the
+      neighbour shrinks. Drag one by its title bar and let go: it glides back.
+      Drag one by its title bar onto the other display: it tiles there.
+- [ ] ⌥-drag a tiled window: it follows the pointer, a blue highlight shows
+      the target tile (whole tile in the middle, a half near an edge); let go
+      and it swaps or joins as shown. Let go over nothing: it goes back.
+- [ ] ⌥⇧0 (or menu › Refresh Layout) puts every window back; ⌥ in the menu
+      shows Reset Layout, which also evens out the splits. A ✓ flashes.
+- [ ] Menu-bar glyph shows the desktop's tiles with the focused one filled;
+      ⌥⇧R shows `· RESIZE`; saving weft.toml flashes ↻; a broken weft.toml
+      shows a toast naming the line.
+- [ ] Close the focused tile with ⌘W while the other display has a window of
+      another app: focus stays on this desktop, on the tile that took the space.
+- [ ] Settings › Advanced › Glide stiffness: 60 is visibly snappier than 10.

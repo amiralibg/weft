@@ -690,3 +690,19 @@ private func exampleText() throws -> String {
     let cfg = try loadConfig("[keys]\n\"alt-s\" = \"stack side east\"\n")
     #expect(!cfg.keymap.modes.isEmpty)
 }
+
+@Test func placementStiffnessDefaultsToShuttlesSpringAndIsBounded() throws {
+    #expect(try loadConfig("").general.placementStiffness == 26)
+    #expect(try loadConfig("[general]\nplacement-stiffness = 40\n").general.placementStiffness == 40)
+    #expect(throws: ConfigError.self) {
+        try loadConfig("[general]\nplacement-stiffness = 500\n")
+    }
+}
+
+@Test func refreshCanBeBoundToAKey() throws {
+    let cfg = try loadConfig("[keys]\n\"alt-shift-0\" = \"refresh\"\n\"alt-shift-9\" = \"refresh reset\"\n")
+    #expect(!cfg.keymap.modes.isEmpty)
+    #expect(try Command.parse("refresh") == .refresh(reset: false))
+    #expect(try Command.parse("refresh reset") == .refresh(reset: true))
+    #expect(throws: (any Error).self) { try Command.parse("refresh everything") }
+}

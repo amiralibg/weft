@@ -84,7 +84,7 @@ jobs:
       - name: Nothing links SkyLight
         run: |
           set -euo pipefail
-          for b in weftd weftctl weft-bar; do
+          for b in weftctl weft-bar; do
             if otool -L "$PRODUCT_DIR/$b" | grep -q SkyLight; then
               echo "::error::$b links SkyLight — a macOS that drops one private symbol would refuse to launch it."
               exit 1
@@ -143,18 +143,19 @@ jobs:
         if: ${{ steps.signing.outputs.identity != '' }}
         run: |
           set -euo pipefail
-          for bin in weftd weftctl; do
-            codesign --force --options runtime --timestamp \
-              --sign "${{ steps.signing.outputs.identity }}" \
-              "$PRODUCT_DIR/$bin"
-          done
+          codesign --force --options runtime --timestamp \
+            --sign "${{ steps.signing.outputs.identity }}" \
+            "$PRODUCT_DIR/weftctl"
 
       - name: Package
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/weft-$VERSION"
           mkdir -p "$stage/bin"
-          cp "$PRODUCT_DIR/weftd" "$PRODUCT_DIR/weftctl" "$stage/bin/"
+          cp "$PRODUCT_DIR/weftctl" "$stage/bin/"
+          # Not the engine (that is inside WeftBar.app since 0.9.25): a stub
+          # the 0.9.24 updater's installer copies, so upgrading from it works.
+          cp scripts/compat/weftd "$stage/bin/weftd"
           cp -R build/WeftBar.app "$stage/"
           cp examples/weft.toml "$stage/weft.toml.example"
           cp README.md LICENSE "$stage/"
@@ -166,7 +167,7 @@ jobs:
           shasum -a 256 "weft-$VERSION-macos-universal.tar.gz" \
             > "weft-$VERSION-macos-universal.tar.gz.sha256"
           cat "weft-$VERSION-macos-universal.tar.gz.sha256"
-          echo "ARCHS=$(lipo -archs "$PRODUCT_DIR/weftd")" >> "$GITHUB_ENV"
+          echo "ARCHS=$(lipo -archs "$PRODUCT_DIR/weftctl")" >> "$GITHUB_ENV"
 
       - name: Notarise
         if: ${{ steps.signing.outputs.identity != '' && steps.signing.outputs.notarise == 'true' }}
@@ -214,9 +215,9 @@ jobs:
           Or download the archive below, unpack it, and run \`./install.sh\`.
 
           **No terminal?** Download \`WeftBar-$VERSION.zip\`, drag WeftBar into
-          Applications and open it — it installs the engine itself.
+          Applications and open it — it sets itself up.
 
-          Then open **WeftBar**, which walks you through granting \`weftd\` three macOS
+          Then open **WeftBar**, which walks you through granting it three macOS
           permissions: Accessibility, Input Monitoring and Screen Recording (that last
           one is how weft reads window titles — without it, title-matching rules match
           nothing). Check anything with \`weftctl doctor\`.

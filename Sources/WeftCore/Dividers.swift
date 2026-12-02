@@ -238,3 +238,45 @@ private func extent(of node: Node, axis: ResizeAxis, frames: [WindowID: Frame]) 
     }
     return hi > lo ? hi - lo : 0
 }
+
+// MARK: - A window resized by hand
+
+extension Tree {
+    /// Take a window the user resized by its own edges into the layout.
+    ///
+    /// `frames` is the layout as weft placed it, `actual` where the user left
+    /// the window. Each edge that moved by more than `threshold` moves the
+    /// border on that side — the same edit a border drag makes — so the
+    /// neighbour gives up or takes the room and the new size is kept rather
+    /// than snapped back. An edge with no neighbour (the screen's edge) has
+    /// no border to move, and that part of the resize is undone.
+    public func absorbingHandResize(
+        of wid: WindowID,
+        to actual: Frame,
+        frames: [WindowID: Frame],
+        innerGap: Double,
+        threshold: Double = 4
+    ) -> Tree {
+        guard let wanted = frames[wid], fullscreen != wid else { return self }
+        let borders = dividers(in: frames, innerGap: innerGap)
+        var tree = self
+        // `frames` stays the reference for every edge: a hand resize moves
+        // one edge per axis (the window's own edge, dragged), and a border on
+        // one axis does not change any extent on the other, which is all
+        // `resizing(divider:)` reads the frames for.
+        func move(_ d: Divider?, by delta: Double) {
+            guard let d, abs(delta) > threshold else { return }
+            tree = tree.resizing(divider: d.a, d.b, axis: d.axis, deltaPoints: delta, frames: frames)
+        }
+        // East edge: the border where this window is `a` (west side).
+        move(borders.first { $0.axis == .horizontal && $0.a == wid },
+             by: (actual.x + actual.width) - (wanted.x + wanted.width))
+        // West edge: this window is `b`; a border moving east is +delta.
+        move(borders.first { $0.axis == .horizontal && $0.b == wid }, by: actual.x - wanted.x)
+        // South and north, the same on the other axis.
+        move(borders.first { $0.axis == .vertical && $0.a == wid },
+             by: (actual.y + actual.height) - (wanted.y + wanted.height))
+        move(borders.first { $0.axis == .vertical && $0.b == wid }, by: actual.y - wanted.y)
+        return tree
+    }
+}

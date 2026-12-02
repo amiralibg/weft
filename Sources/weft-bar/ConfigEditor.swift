@@ -1343,6 +1343,14 @@ private struct AdvancedPane: View {
                     Text("Glide windows into place")
                     Text("Windows glide to their slots in one motion. With Reduce Motion on, moves are instant.")
                 }
+                SliderRow(
+                    title: "Glide stiffness",
+                    caption: "Higher arrives sooner and snappier; lower is softer. 26 is about a quarter of a second.",
+                    value: store.bind(\.placementStiffness),
+                    range: GeneralConfig.stiffnessRange,
+                    unit: ""
+                )
+                .disabled(!store.placementAnimation)
             }
 
             // Updating used to live here as a lone toggle, with the version
@@ -2185,6 +2193,7 @@ final class EngineHealth: ObservableObject {
         isRestarting = true
         Task.detached(priority: .userInitiated) {
             ConfigEditorWindowController.runWeftctl(["service", "install"])
+            ConfigEditorWindowController.restartWeftCtl()
             _ = await OnboardingWindowController.awaitDaemon()
             await MainActor.run {
                 self.isRestarting = false
@@ -2326,7 +2335,9 @@ final class ConfigEditorWindowController: NSWindowController, NSWindowDelegate {
         proc.waitUntilExit()
     }
 
+    /// Restart weft. The engine lives in this app, so that is this app
+    /// quitting and coming straight back (`EngineHost.relaunch`).
     nonisolated static func restartWeftCtl() {
-        runWeftctl(["service", "restart"])
+        Task { @MainActor in EngineHost.relaunch() }
     }
 }

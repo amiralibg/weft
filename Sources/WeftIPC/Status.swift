@@ -95,10 +95,36 @@ public struct BarWindowStatus: Codable, Sendable, Equatable {
     }
 }
 
+/// One tile of the showing desktop, for the menu-bar glyph: its frame as a
+/// fraction of the desktop's usable area (0…1 each way, top-left origin).
+public struct BarTile: Codable, Sendable, Equatable {
+    public var id: WindowID
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(id: WindowID, x: Double, y: Double, width: Double, height: Double) {
+        self.id = id
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
 /// `query bar-state`: everything the menu bar redraws from, in one answer.
 public struct BarStateStatus: Codable, Sendable, Equatable {
     public var spaces: [SpaceStatus]
     public var windows: [BarWindowStatus]
+    /// The tiles of the desktop the menu bar names, for a glyph of its
+    /// layout (Shuttle draws its columns the same way). Nil for a floating
+    /// desktop, or from an older daemon.
+    public var tiles: [BarTile]?
+    /// The window weft has as focused, to fill in on the glyph.
+    public var focusedWindow: WindowID?
+    /// The key table in use; anything but "default" shows in the menu bar.
+    public var mode: String?
     /// The display keyboard focus is on. Optional: a daemon from before it
     /// existed leaves it out.
     public var focusedDisplay: String?
@@ -109,12 +135,16 @@ public struct BarStateStatus: Codable, Sendable, Equatable {
 
     public init(
         spaces: [SpaceStatus], windows: [BarWindowStatus],
-        focusedDisplay: String? = nil, focusedFloating: Bool? = nil
+        focusedDisplay: String? = nil, focusedFloating: Bool? = nil,
+        tiles: [BarTile]? = nil, focusedWindow: WindowID? = nil, mode: String? = nil
     ) {
         self.spaces = spaces
         self.windows = windows
         self.focusedDisplay = focusedDisplay
         self.focusedFloating = focusedFloating
+        self.tiles = tiles
+        self.focusedWindow = focusedWindow
+        self.mode = mode
     }
 
     /// The workspace the menu bar names: the one showing on the focused

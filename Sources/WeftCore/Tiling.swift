@@ -1506,3 +1506,71 @@ private func appendToStack(_ node: Node, target: WindowID, newID: WindowID, at k
 extension ContainerLayout {
     public var toggled: ContainerLayout { self == .splitV ? .splitH : .splitV }
 }
+
+// MARK: - Dropping a window onto another (mouse)
+
+/// Where a dragged window lands on the tile under the pointer.
+///
+/// The middle of a tile trades places with it; near an edge, the dragged
+/// window joins the tile on that side, the pair splitting its slot. The
+/// same zones the drop preview draws, so what is highlighted is what
+/// happens.
+public enum DropZone: Sendable, Equatable {
+    case swap
+    case side(Direction)
+
+    /// The zone under `(x, y)` in `frame`. The middle is a box half the
+    /// tile's size each way; outside it, whichever edge is nearest relative
+    /// to the tile's own proportions, so a tall tile is as easy to split
+    /// top-and-bottom as a wide one is side-by-side.
+    public static func at(x: Double, y: Double, in frame: Frame) -> DropZone {
+        guard frame.width > 0, frame.height > 0 else { return .swap }
+        let u = (x - frame.x) / frame.width   // 0…1 west → east
+        let v = (y - frame.y) / frame.height  // 0…1 north → south
+        if abs(u - 0.5) < 0.25 && abs(v - 0.5) < 0.25 { return .swap }
+        let distances: [(Direction, Double)] = [
+            (.west, u), (.east, 1 - u), (.north, v), (.south, 1 - v),
+        ]
+        return .side(distances.min { $0.1 < $1.1 }!.0)
+    }
+
+    /// The part of `frame` the dragged window would take — what the preview
+    /// highlights. Ignores gaps: it is a hint, not the final frame.
+    public func preview(in frame: Frame) -> Frame {
+        switch self {
+        case .swap: return frame
+        case .side(.west): return Frame(x: frame.x, y: frame.y, width: frame.width / 2, height: frame.height)
+        case .side(.east):
+            return Frame(x: frame.x + frame.width / 2, y: frame.y, width: frame.width / 2, height: frame.height)
+        case .side(.north): return Frame(x: frame.x, y: frame.y, width: frame.width, height: frame.height / 2)
+        case .side(.south):
+            return Frame(x: frame.x, y: frame.y + frame.height / 2, width: frame.width, height: frame.height / 2)
+        }
+    }
+}
+
+extension Tree {
+    /// Drop `id` onto `target`: trade places (`.swap`), or leave its slot and
+    /// share `target`'s, on the given side. Inside a stack every zone is a
+    /// swap — splitting one member of a stack would put a split inside it.
+    public func dropping(_ id: WindowID, onto target: WindowID, zone: DropZone) -> Tree {
+        guard let root, id != target, root.windows.contains(id), root.windows.contains(target)
+        else { return self }
+        guard case .side(let dir) = zone, stackPath(in: root, target: target) == nil else {
+            return swapping(id, target)
+        }
+        var copy = removing(id)
+        guard let pruned = copy.root, pruned.windows.contains(target) else { return self }
+        let split: ContainerLayout = (dir == .west || dir == .east) ? .splitV : .splitH
+        // insertBSP puts the newcomer second (east/south); west and north
+        // trade the fresh pair so it takes the edge it was dropped on.
+        copy.root = insertBSP(pruned, target: target, newID: id, split: split)
+        if dir == .west || dir == .north,
+           let path = pathTo(copy.root!, target: id), let idx = path.last, idx > 0
+        {
+            copy = copy.exchanging(at: Array(path.dropLast()), idx - 1, idx)
+        }
+        copy.fullscreen = nil
+        return copy.focusing(id)
+    }
+}

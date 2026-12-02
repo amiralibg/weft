@@ -119,6 +119,8 @@ final class ConfigStore: ObservableObject {
     @Published var fullscreenReturn = "last"
     /// Whether placed windows glide into their slots (`placement-animation`).
     @Published var placementAnimation = true
+    /// `placement-stiffness`: how quickly a glide arrives.
+    @Published var placementStiffness = 26
     @Published var manageMenubarApps = false
     @Published var checkForUpdates = true
 
@@ -191,7 +193,7 @@ final class ConfigStore: ObservableObject {
             let validated = try WeftConfig.loadConfig(text)
             status = Self.loadedStatus(validated, verb: "Loaded \(Self.configPath)")
         } catch let e as ConfigError {
-            status = .problem("Line \(e.line): \(e.message) — weftd is running the last valid version")
+            status = .problem("Line \(e.line): \(e.message) — weft is running the last valid version")
         } catch {
             status = .problem(error.localizedDescription)
         }
@@ -228,6 +230,7 @@ final class ConfigStore: ObservableObject {
         followSpaceRules = g?.bool("follow-space-rules") ?? true
         fullscreenReturn = g?.string("fullscreen-return") ?? "last"
         placementAnimation = g?.bool("placement-animation") ?? true
+        placementStiffness = g?.int("placement-stiffness") ?? 26
         manageMenubarApps = g?.bool("manage-menubar-apps") ?? false
         checkForUpdates = g?.bool("check-for-updates") ?? true
     }
@@ -400,7 +403,7 @@ final class ConfigStore: ObservableObject {
             loading = false
         }
         status = validated.warnings.isEmpty
-            ? .ok("Saved — weftd reloads within 100 ms.")
+            ? .ok("Saved — weft reloads within 100 ms.")
             : Self.loadedStatus(validated, verb: "Saved")
         // No nudge. This used to post `sync` straight after the write, and the
         // sweep it started usually ran before weftd had reloaded the file — so
@@ -429,6 +432,7 @@ final class ConfigStore: ObservableObject {
         s.set("follow-space-rules", bool: followSpaceRules, default: true)
         s.set("fullscreen-return", string: fullscreenReturn, default: "last")
         s.set("placement-animation", bool: placementAnimation, default: true)
+        s.set("placement-stiffness", int: placementStiffness, default: 26)
         s.set("manage-menubar-apps", bool: manageMenubarApps, default: false)
         s.set("check-for-updates", bool: checkForUpdates, default: true)
         s.setRaw("reserve", TomlValue.sidesLiteral(

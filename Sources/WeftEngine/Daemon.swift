@@ -104,7 +104,16 @@ final class Daemon: @unchecked Sendable {
         /// Whether this gesture has actually written a frame. A press that
         /// moved nothing has nothing to flush and nothing to announce.
         var movedGeometry = false
+        /// A tiled window being carried with the modifier held: it follows
+        /// the pointer, and the tile under the pointer shows where it lands.
+        var carrying = false
+        /// Where it would land if released now.
+        var drop: (target: WindowID, zone: DropZone)?
     }
+    private let dropPreview = DropPreview()
+    /// Points a carried tile must travel before it lifts out of its slot, so
+    /// a modifier-click that wobbles does not move anything.
+    private static let carryThreshold: Double = 6
     private var currentDrag: DragState?
     /// Points of accumulated drag before a tiled resize step is emitted.
     ///
@@ -152,6 +161,7 @@ final class Daemon: @unchecked Sendable {
         self.displayOrder = layout.map { $0.uuid }
         loadConfigFile(initial: true)
         applier.liveAnimator.enabled = currentConfig().general.placementAnimation
+        applier.liveAnimator.stiffness = currentConfig().general.placementStiffness
         bus.sink = { [hub, weak self] event in
             // Encode only if somebody is listening. `hub` is the `weftctl
             // subscribe` fan-out, and the trace is off unless asked for:
@@ -533,9 +543,11 @@ final class Daemon: @unchecked Sendable {
                     startPoint: location, lastPoint: location,
                     startFrame: .zero, isFloating: false, divider: d
                 )
+                draggedLock.withLock { weftDragging = true }
                 return
             }
             guard let hit = findWindow(at: location) else { return }
+            draggedLock.withLock { weftDragging = true }
             noteFocusedWindow(hit.wid)
             if let pid = pid(of: hit.wid) {
                 applier.focusWindow(hit.wid, pid: pid)
@@ -584,6 +596,24 @@ final class Daemon: @unchecked Sendable {
                     applyFramesCoalesced([drag.windowID: Frame(
                         x: f.x + totalX, y: f.y + totalY, width: f.width, height: f.height
                     )])
+                } else if drag.carrying || hypot(totalX, totalY) >= Self.carryThreshold {
+                    // Carry the tile: the real window follows the pointer
+                    // (positions only — a WindowServer move, no app IPC), and
+                    // the drop preview tracks the tile under it.
+                    drag.carrying = true
+                    let f = drag.startFrame
+                    applier.applyDragFrames(
+                        frames: [drag.windowID: Frame(x: f.x + totalX, y: f.y + totalY, width: f.width, height: f.height)],
+                        pids: allPids()
+                    )
+                    if let (target, frame) = tileUnder(location, sameDesktopAs: drag.windowID) {
+                        let zone = DropZone.at(x: Double(location.x), y: Double(location.y), in: frame)
+                        drag.drop = (target, zone)
+                        dropPreview.show(zone.preview(in: frame))
+                    } else {
+                        drag.drop = nil
+                        dropPreview.hide()
+                    }
                 }
             } else if button == .right {
                 if drag.isFloating {
@@ -613,8 +643,14 @@ final class Daemon: @unchecked Sendable {
             }
             currentDrag = drag
         case .up(let button, let location):
+            draggedLock.withLock { weftDragging = false }
             guard let drag = currentDrag else { return }
             currentDrag = nil
+            if drag.carrying {
+                dropPreview.hide()
+                finishCarry(drag)
+                return
+            }
             // Every gesture that moved geometry fed the coalescer and
             // suppressed the per-event bus traffic, so the tail of it is
             // settled here. A press that never moved anything — a plain click
@@ -650,6 +686,42 @@ final class Daemon: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    /// The carried tile was let go: drop it where the preview said, or put
+    /// it back. Either way the windows glide into their slots.
+    private func finishCarry(_ drag: DragState) {
+        let sp = readSpaces()
+        guard let sid = showingDesktop(holding: drag.windowID, in: sp) else { return }
+        if let drop = drag.drop {
+            updateSpaces { s in
+                if case .tiling(let t)? = s.layout(on: sid) {
+                    s.setLayout(.tiling(t.dropping(drag.windowID, onto: drop.target, zone: drop.zone)), on: sid)
+                }
+            }
+            scheduleLayoutSave()
+        }
+        // Forced: the carry moved the window with `SLSMoveWindow`, so its app
+        // still believes its old position until it is told (S2).
+        applySpaceLayout(sid, force: true)
+        bus.emit(stateChangedEvent())
+    }
+
+    /// The tile under `point` on the desktop `wid` is tiled on, other than
+    /// `wid` itself, with its frame in the current layout.
+    private func tileUnder(_ point: CGPoint, sameDesktopAs wid: WindowID) -> (WindowID, Frame)? {
+        let sp = readSpaces()
+        guard let sid = showingDesktop(holding: wid, in: sp),
+              case .tiling(let tree)? = sp.layout(on: sid)
+        else { return nil }
+        let frames = WeftCore.layout(tree, in: usableScreen(for: sid), config: tilingConfig())
+        let px = Double(point.x), py = Double(point.y)
+        // Stack members share a slot: the one in front is the one dropped on.
+        let hidden = hiddenStackMembers(in: tree)
+        for (w, f) in frames where w != wid && !hidden.contains(w) && f.contains(x: px, y: py) {
+            return (w, f)
+        }
+        return nil
     }
 
     // MARK: - Border dragging
@@ -1911,6 +1983,10 @@ final class Daemon: @unchecked Sendable {
         // table means the next window handed that number never gets a move or
         // resize notification for as long as the daemon runs.
         observers.forgetWindow(wid)
+        heldLock.withLock {
+            _ = appHeld.removeValue(forKey: wid)
+            _ = selfMoves.removeValue(forKey: wid)
+        }
     }
 
     private func watchCurrent() {
@@ -1999,16 +2075,29 @@ final class Daemon: @unchecked Sendable {
         syncQueue.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
-    private func scheduleDragSettleApply(_ wid: WindowID) {
+    private func scheduleDragSettleApply(_ wid: WindowID, byHand: Bool) {
+        draggedLock.withLock {
+            _ = dragged.insert(wid)
+            if byHand { _ = handMoved.insert(wid) }
+        }
+        armDragSettle()
+    }
+
+    /// Settle once things have been quiet for a beat — and the button is up:
+    /// judging a window mid-drag would fight the hand.
+    private func armDragSettle() {
         pendingDragApply?.cancel()
-        draggedLock.withLock { _ = dragged.insert(wid) }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let moved = self.draggedLock.withLock { () -> Set<WindowID> in
-                defer { self.dragged.removeAll() }
-                return self.dragged
+            if NSEvent.pressedMouseButtons & 1 != 0 {
+                self.armDragSettle()
+                return
             }
-            self.applyDesktops(showing: moved)
+            let (moved, hand) = self.draggedLock.withLock { () -> (Set<WindowID>, Set<WindowID>) in
+                defer { self.dragged.removeAll(); self.handMoved.removeAll() }
+                return (self.dragged, self.handMoved)
+            }
+            self.settleMoves(moved, byHand: hand)
             self.bus.emit(self.stateChangedEvent())
         }
         pendingDragApply = work
@@ -2018,6 +2107,95 @@ final class Daemon: @unchecked Sendable {
     /// Windows moved or resized since the last drag-settle apply.
     private let draggedLock = NSLock()
     private var dragged = Set<WindowID>()
+    /// Of those, the ones moved with the mouse button down: by the user.
+    private var handMoved = Set<WindowID>()
+    /// A weft mouse gesture (modifier drag, border drag) is in progress.
+    private var weftDragging = false
+
+    /// Windows whose app keeps putting them somewhere else, and the slot it
+    /// keeps refusing. Writes to that slot are skipped (`applyFrames`) until
+    /// the layout gives the window a different one. Under `heldLock`.
+    private var appHeld: [WindowID: Frame] = [:]
+    /// Recent corrections of an app moving its own window, per window and
+    /// slot. Under `heldLock`.
+    private var selfMoves: [WindowID: (slot: Frame, times: [Double])] = [:]
+    private let heldLock = NSLock()
+    /// Corrections inside `selfMoveWindow` before weft stops fighting.
+    private static let selfMoveLimit = 3
+    private static let selfMoveWindow = 10.0
+
+    /// What a move or resize nobody in weft asked for means.
+    ///
+    /// - Dropped on another display: macOS has filed it on that display's
+    ///   desktop; a sweep takes the membership from macOS, so the window
+    ///   joins that layout instead of being dragged back.
+    /// - Resized by hand: the borders on the edges the user dragged move to
+    ///   match, so the new size is kept and the neighbours make room.
+    /// - Moved by hand: back into its slot. Rearranging is the modifier
+    ///   drag's job, which shows where a window will land before it does.
+    /// - Moved by its app: back into its slot — but an app that keeps
+    ///   moving it away from the same slot is left alone after a few tries
+    ///   rather than fought for ever.
+    private func settleMoves(_ moved: Set<WindowID>, byHand: Set<WindowID>) {
+        let sp = readSpaces()
+        var resync = false
+        let now = ProcessInfo.processInfo.systemUptime
+        for wid in moved {
+            guard let sid = showingDesktop(holding: wid, in: sp),
+                  case .tiling(let tree)? = sp.layout(on: sid), tree.windows.contains(wid),
+                  let actual = WorldReader.frame(of: wid)
+            else { continue }
+            let screen = usableScreen(for: sid)
+            let config = tilingConfig()
+            let frames = WeftCore.layout(tree, in: screen, config: config)
+            guard let wanted = frames[wid] else { continue }
+
+            let centre = CGPoint(x: actual.x + actual.width / 2, y: actual.y + actual.height / 2)
+            if let landed = displayUUID(containing: centre), let home = sp.displayBySpace[sid], landed != home {
+                fputs("weftd: window \(wid) dropped on another display — it joins that desktop\n", stderr)
+                resync = true
+                continue
+            }
+
+            if byHand.contains(wid) {
+                heldLock.withLock {
+                    _ = appHeld.removeValue(forKey: wid)
+                    _ = selfMoves.removeValue(forKey: wid)
+                }
+                let resized = abs(actual.width - wanted.width) > 4 || abs(actual.height - wanted.height) > 4
+                if resized {
+                    let next = tree.absorbingHandResize(
+                        of: wid, to: actual, frames: frames, innerGap: config.innerGap
+                    )
+                    if next != tree {
+                        updateSpaces { $0.setLayout(.tiling(next), on: sid) }
+                        scheduleLayoutSave()
+                    }
+                }
+                continue
+            }
+
+            // The app's own doing.
+            let tries: Int = heldLock.withLock {
+                var record: (slot: Frame, times: [Double]) =
+                    selfMoves[wid].flatMap { $0.slot == wanted ? $0 : nil } ?? (wanted, [])
+                record.times = record.times.filter { now - $0 < Self.selfMoveWindow } + [now]
+                selfMoves[wid] = record
+                return record.times.count
+            }
+            if tries > Self.selfMoveLimit {
+                let fresh: Bool = heldLock.withLock {
+                    defer { appHeld[wid] = wanted }
+                    return appHeld[wid] != wanted
+                }
+                if fresh {
+                    fputs("weftd: window \(wid) keeps moving itself out of its tile — leaving it where its app wants it\n", stderr)
+                }
+            }
+        }
+        if resync { scheduleSync() }
+        applyDesktops(showing: moved)
+    }
 
     /// The showing desktop each window is on, if it is on one.
     private func showingDesktop(holding wid: WindowID, in sp: SpaceState) -> SpaceID? {
@@ -2218,7 +2396,66 @@ final class Daemon: @unchecked Sendable {
     /// stays silent when the app merely activates; activation names the app
     /// but not the window. Everything downstream of "focus moved" is here, so
     /// the two paths cannot drift apart.
+    /// After the focused tile closes, the keyboard stays on that desktop.
+    ///
+    /// macOS picks the next window to focus itself — usually the next app in
+    /// its own order, which may be on the other display or behind a hidden
+    /// app — and the keyboard jumps away from where the user is working.
+    /// Shuttle keeps the view still for a moment after a close for the same
+    /// reason. Here: for a short while, focus landing anywhere but this
+    /// desktop is sent to the tile that took the closed one's space. A
+    /// choice macOS makes on this desktop (another window of the same app)
+    /// stands.
+    private func guardFocusAfterClose(on sid: SpaceID) {
+        guard case .tiling(let tree)? = readSpaces().layout(on: sid), let heir = tree.focus else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        closeGuardLock.withLock {
+            closeGuard = (sid, heir, now, now + Self.closeGuardSeconds)
+        }
+        // An app with no other window leaves nothing focused at all, and no
+        // focus event to hear: hand it over ourselves once macOS has had its
+        // turn.
+        syncQueue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self else { return }
+            let focused = self.systemFocusLock.withLock { self.systemFocusLocked }
+            let onDesktop = focused.map { tree.windows.contains($0) || self.readSpaces().layout(on: sid)?.windows.contains($0) == true } ?? false
+            if !onDesktop { self.redirectFocusAfterClose(from: focused) }
+        }
+    }
+
+    private static let closeGuardSeconds = 0.6
+    private let closeGuardLock = NSLock()
+    private var closeGuard: (sid: SpaceID, heir: WindowID, armed: Double, until: Double)?
+
+    /// Focus moved somewhere off the desktop a window just closed on: send it
+    /// to that desktop's heir instead. True when it did.
+    @discardableResult
+    private func redirectFocusAfterClose(from wid: WindowID?) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let g = closeGuardLock.withLock({ closeGuard }), now < g.until else { return false }
+        // A click since the close is the user choosing where to go.
+        let sinceClick = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown)
+        if sinceClick < now - g.armed {
+            closeGuardLock.withLock { closeGuard = nil }
+            return false
+        }
+        let sp = readSpaces()
+        guard sp.visibleSpaces.contains(g.sid),
+              case .tiling(let tree)? = sp.layout(on: g.sid), tree.windows.contains(g.heir),
+              wid != g.heir, wid.map({ !tree.windows.contains($0) }) ?? true,
+              let pid = pid(of: g.heir)
+        else { return false }
+        // Once: a second jump is the user, or an app that wants it.
+        closeGuardLock.withLock { closeGuard = nil }
+        fputs("weftd: a window closed — keeping focus on its desktop (\(g.heir)) rather than \(wid.map(String.init) ?? "nothing")\n", stderr)
+        noteFocusedWindow(g.heir)
+        raiseFronts([g.heir])
+        applier.focusWindow(g.heir, pid: pid)
+        return true
+    }
+
     private func focusChanged(to wid: WindowID?) {
+        if redirectFocusAfterClose(from: wid) { return }
         // A desktop switch nobody announced usually shows up as focus
         // landing on a window over there. No window list involved, and it
         // is what lets weft notice without polling.
@@ -2299,6 +2536,7 @@ final class Daemon: @unchecked Sendable {
             }
         case .windowDestroyed(let wid):
             bus.emit(DaemonEvent(kind: .windowDestroyed, window: wid))
+            let wasFocused = systemFocusLock.withLock { systemFocusLocked } == wid
             // Drop the window from every layout immediately so the survivors
             // expand on this frame instead of waiting for the sweep — the
             // "close doesn't expand" lag. The sweep then reconciles: destroy
@@ -2307,6 +2545,7 @@ final class Daemon: @unchecked Sendable {
             let was = showingDesktop(holding: wid, in: readSpaces())
             forgetWindow(wid)
             applyDesktops(showing: [], also: was)
+            if wasFocused, let was { guardFocusAfterClose(on: was) }
             bus.emit(stateChangedEvent())
             scheduleSync()
         case .windowMoved(let wid), .windowResized(let wid):
@@ -2318,7 +2557,15 @@ final class Daemon: @unchecked Sendable {
             if let actual, applier.isEcho(wid: wid, frame: actual) {
                 return
             }
-            scheduleDragSettleApply(wid)
+            // One of weft's own mouse gestures is moving windows: it lays the
+            // desktop out itself when the button comes up.
+            // (The button check keeps a lost mouse-up from muting this for good.)
+            if NSEvent.pressedMouseButtons != 0, draggedLock.withLock({ weftDragging }) { return }
+            // A left button held down is a hand on the window: the user's
+            // doing, always answered. Without it, the app moved its own
+            // window (Shuttle's distinction).
+            let byHand = (NSEvent.pressedMouseButtons & 1) != 0
+            scheduleDragSettleApply(wid, byHand: byHand)
         case .windowFocused(let wid):
             focusChanged(to: wid)
         case .appActivated(let pid):
@@ -2651,6 +2898,9 @@ final class Daemon: @unchecked Sendable {
         // incoming queue); the core.sync below would trap on-core. Fail fast
         // if that invariant ever breaks instead of deadlocking.
         dispatchPrecondition(condition: .notOnQueue(core))
+        // A command is the user saying where focus goes; a close's guard
+        // (`guardFocusAfterClose`) must not undo it. Queries are not.
+        if !text.hasPrefix("query") { closeGuardLock.withLock { closeGuard = nil } }
         switch text {
         case "sync":
             syncFromSnapshot()
@@ -2768,6 +3018,9 @@ final class Daemon: @unchecked Sendable {
         }
         if case .spread(let dryRun) = command {
             return spread(rules: true, dryRun: dryRun)
+        }
+        if case .refresh(let reset) = command {
+            return refresh(reset: reset)
         }
         if case .moveWindowToDisplay(let target, let follow) = command {
             return handleMoveWindowToDisplay(target, follow: follow)
@@ -3780,9 +4033,13 @@ final class Daemon: @unchecked Sendable {
             next = try loadConfig(text)
         } catch let e as ConfigError {
             fputs("weft: config error line \(e.line): \(e.message) — keeping running config\n", stderr)
+            if !initial {
+                bus.emit(DaemonEvent(kind: .configReloaded, title: "error", message: "Line \(e.line): \(e.message)"))
+            }
             return
         } catch {
             fputs("weft: config error: \(error) — keeping running config\n", stderr)
+            if !initial { bus.emit(DaemonEvent(kind: .configReloaded, title: "error", message: "\(error)")) }
             return
         }
         let previous: ValidatedConfig = configLock.withLock {
@@ -3799,6 +4056,7 @@ final class Daemon: @unchecked Sendable {
         input.updateKeymap(next.keymap)
         applier.setEnhancedUIExempt(Set(next.general.enhancedUIExempt))
         applier.liveAnimator.enabled = next.general.placementAnimation
+        applier.liveAnimator.stiffness = next.general.placementStiffness
         input.updateMouseModifier(next.general.mouseModifier)
         input.setBorderDragEnabled(next.general.mouseBorderResize)
         refreshDividerZones()
@@ -3830,6 +4088,9 @@ final class Daemon: @unchecked Sendable {
             syncQueue.async { [weak self] in self?.syncFromSnapshot() }
         }
         fputs("weft: config loaded (\(next.spaces.count) spaces, \(next.rules.count) rules, \(next.keymap.modes.count) modes)\n", stderr)
+        if !initial {
+            bus.emit(DaemonEvent(kind: .configReloaded, title: "ok", message: "config reloaded"))
+        }
     }
 
     /// Convert spaces whose declared layout differs (config is source of
@@ -4163,9 +4424,29 @@ final class Daemon: @unchecked Sendable {
                     ? manualFloat.contains(wid) || floatedByVerdict(wid)
                     : core.sync { self.manualFloat.contains(wid) || self.floatedByVerdict(wid) }
             }
+            // The glyph: the named desktop's tiles, as fractions of its area.
+            var tiles: [BarTile]?
+            if let named = BarStateStatus.current(in: spaces, focusedDisplay: focusedDisplayUUID(sp)),
+               case .tiling(let tree)? = sp.layout(on: named.id)
+            {
+                let screen = usableScreen(for: named.id)
+                let frames = WeftCore.layout(tree, in: screen, config: tilingConfig())
+                let hidden = hiddenStackMembers(in: tree)
+                if screen.width > 0, screen.height > 0 {
+                    tiles = frames.keys.sorted().compactMap { wid in
+                        guard !hidden.contains(wid), let f = frames[wid] else { return nil }
+                        return BarTile(
+                            id: wid,
+                            x: (f.x - screen.x) / screen.width, y: (f.y - screen.y) / screen.height,
+                            width: f.width / screen.width, height: f.height / screen.height
+                        )
+                    }
+                }
+            }
             return emit(BarStateStatus(
                 spaces: spaces, windows: windows,
-                focusedDisplay: focusedDisplayUUID(sp), focusedFloating: floating
+                focusedDisplay: focusedDisplayUUID(sp), focusedFloating: floating,
+                tiles: tiles, focusedWindow: focused, mode: input.currentMode
             ))
         case "trace":
             return emit(Trace.stats())
@@ -4242,9 +4523,12 @@ final class Daemon: @unchecked Sendable {
             // reporting the tap AS Input Monitoring told users they had
             // granted something they never touched. The switch gets its own
             // field, read from TCC.
+            // The app, not its executable: since 0.9.25 the engine is
+            // WeftBar, and the Privacy panes list (and accept) the bundle.
             return emit(DaemonPermissions(
-                binary: Bundle.main.executablePath
-                    ?? ProcessInfo.processInfo.arguments.first ?? "weftd",
+                binary: Bundle.main.bundleIdentifier != nil
+                    ? Bundle.main.bundlePath
+                    : (Bundle.main.executablePath ?? ProcessInfo.processInfo.arguments.first ?? "weft"),
                 accessibility: Permissions.accessibility(),
                 inputMonitoring: Permissions.inputMonitoringPreflight(),
                 keybindsLive: input.ensureTap(),
@@ -4320,6 +4604,18 @@ final class Daemon: @unchecked Sendable {
     /// completion, off the caller's thread.
     private func applyFrames(_ frames: [WindowID: Frame], force: Bool = false) {
         dispatchPrecondition(condition: .notOnQueue(core))
+        // A window its app keeps taking out of this very slot is left where
+        // the app wants it (`settleMoves`); a different slot is written, and
+        // ends the truce.
+        let frames: [WindowID: Frame] = heldLock.withLock {
+            guard !appHeld.isEmpty else { return frames }
+            var out = frames
+            for (wid, slot) in appHeld {
+                guard let f = frames[wid] else { continue }
+                if f == slot { out.removeValue(forKey: wid) } else { appHeld.removeValue(forKey: wid) }
+            }
+            return out
+        }
         guard !frames.isEmpty, !missionControlOpen else { return }
         applier.apply(frames: frames, pids: allPids(), force: force) { [weak self] result in
             guard let self else { return }
@@ -4343,6 +4639,48 @@ final class Daemon: @unchecked Sendable {
     /// Drop every strike-based exclusion. Windows the *rules* float
     /// (manage=false) and windows the user floated by hand are untouched —
     /// those are decisions, not verdicts.
+    /// `refresh [reset]`: put everything back in order (Shuttle's Refresh
+    /// Layout). Forgets closed windows and quirks, re-reads the displays and
+    /// every desktop, drops the truce with apps that kept a window out of its
+    /// slot, and writes every visible tile again — forced, so an app that
+    /// quietly disagrees with the WindowServer is told. `reset` also evens out
+    /// every split on the showing desktops and leaves zoom-fullscreen.
+    private func refresh(reset: Bool) -> IPCResponse {
+        let held = heldLock.withLock { () -> Int in
+            defer { appHeld.removeAll(); selfMoves.removeAll() }
+            return appHeld.count
+        }
+        forgiveQuirks()
+        refreshScreens()
+        syncFromSnapshot()
+        let sp = readSpaces()
+        let showing = sp.visibleSpaces
+        if reset {
+            updateSpaces { s in
+                for sid in showing {
+                    if case .tiling(var t)? = s.layout(on: sid) {
+                        t = t.balanced()
+                        t.fullscreen = nil
+                        s.setLayout(.tiling(t), on: sid)
+                    }
+                }
+            }
+            scheduleLayoutSave()
+        }
+        let current = readSpaces().currentSpace
+        var windows = 0
+        for sid in showing {
+            windows += readSpaces().layout(on: sid)?.windows.count ?? 0
+            applySpaceLayout(sid, raiseFocus: sid == current, force: true)
+        }
+        bus.emit(stateChangedEvent())
+        var out = "refreshed \(windows) window(s) on \(showing.count) desktop(s)"
+        if held > 0 { out += ", \(held) put back that their app had kept elsewhere" }
+        if reset { out += ", splits evened out" }
+        fputs("weftd: \(out)\n", stderr)
+        return IPCResponse(ok: true, output: out)
+    }
+
     private func forgiveQuirks() {
         core.sync {
             let ignored = self.standardWindow.filter { !$0.value }.count
@@ -4699,82 +5037,132 @@ private final class ApplyResultBox: @unchecked Sendable {
     }
 }
 
-// MARK: - main
+// MARK: - Host
 
-ignoreSIGPIPE()
-setlinebuf(stderr)  // launchd/log captures must see lines instantly, not on exit
+/// The engine, hosted inside WeftBar.app.
+///
+/// weft used to be two programs: `weftd`, a launchd daemon that tiled and ran
+/// the keybinds, and WeftBar, the menu-bar app that talked to it over the
+/// socket. Since 0.9.25 they are one app, as Shuttle is: the engine runs in
+/// WeftBar's process, on WeftBar's run loop, with WeftBar's permissions. The
+/// socket stays — `weftctl` and the menu still speak it — but there is one
+/// thing to install, one row in each Privacy pane, and one thing to quit.
+public final class WeftEngine: @unchecked Sendable {
+    private let daemon: Daemon
+    private let server: IPCServer
+    private var signalSources: [DispatchSourceSignal] = []
+    private let stopLock = NSLock()
+    private var stopped = false
 
-// First line of every run, so a log someone sends back names the build that
-// produced it. A bug report against "weft" is unactionable when the fix for it
-// shipped two releases ago.
-fputs("weftd: \(WeftVersion.full) starting (pid \(ProcessInfo.processInfo.processIdentifier))\n", stderr)
+    /// Where the engine writes its log when it is not attached to a terminal.
+    public static var logURL: URL { WeftService.logURL }
 
-// Before the daemon exists, so the answer is settled before anything could
-// park, and the second line of every log says whether this macOS still does
-// what weft relies on. A missing symbol no longer stops the launch; this is
-// where it is said instead.
-// `WEFT_PUBLIC_ONLY=1`: run as if this macOS had none of the private calls,
-// to exercise every public fallback on purpose. Before the report, which it
-// changes.
-if PublicPaths.publicOnlyRequested {
-    let n = PublicPaths.disablePrivateSymbols()
-    fputs("weftd: WEFT_PUBLIC_ONLY — \(n) private symbols turned off; public paths only\n", stderr)
+    private init(daemon: Daemon, server: IPCServer) {
+        self.daemon = daemon
+        self.server = server
+    }
+
+    /// Start the engine: config, observers, the socket, the first sweep.
+    /// Call once, on the main thread, after `NSApplication` exists — the
+    /// engine's NSWorkspace notifications and display callbacks arrive on the
+    /// main run loop, which the app runs. Nil when there is no display.
+    @MainActor
+    public static func start() -> WeftEngine? {
+        ignoreSIGPIPE()
+        redirectLogIfDetached()
+        setlinebuf(stderr)
+
+        // First line of every run, so a log someone sends back names the
+        // build that produced it.
+        fputs("weftd: \(WeftVersion.full) starting in WeftBar (pid \(ProcessInfo.processInfo.processIdentifier))\n", stderr)
+
+        // `WEFT_PUBLIC_ONLY=1`: run as if this macOS had none of the private
+        // calls, to exercise every public fallback on purpose.
+        if PublicPaths.publicOnlyRequested {
+            let n = PublicPaths.disablePrivateSymbols()
+            fputs("weftd: WEFT_PUBLIC_ONLY — \(n) private symbols turned off; public paths only\n", stderr)
+        }
+        let privateAPI = PrivateAPI.report
+        fputs("weftd: \(privateAPI.macOS) — \(privateAPI.summary)\n", stderr)
+        if let lost = privateAPI.missing.first(where: { PrivateAPI.essential.contains($0) }) {
+            fputs("weftd: \(lost) is missing on this macOS — windows cannot be tiled until weft is updated\n", stderr)
+        }
+        if !Permissions.accessibility() {
+            fputs("weftd: accessibility permission missing\n", stderr)
+        }
+
+        guard let daemon = Daemon() else { return nil }
+        let path = IPCPaths.socketPath()
+        fputs("weftd: listening on \(path)\n", stderr)
+        let server = IPCServer(path: path) { line, conn in
+            daemon.handle(line: line, conn: conn)
+        }
+        // The accept loop blocks; it gets a thread of its own so the main
+        // run loop stays free for the notifications the engine lives on.
+        DispatchQueue.global(qos: .userInitiated).async {
+            server.run()
+        }
+        let engine = WeftEngine(daemon: daemon, server: server)
+        engine.installSignalHandlers()
+        // After the listener is up, so `weftctl` finds a socket rather than
+        // a refused connection while the first sweep runs.
+        daemon.start()
+        return engine
+    }
+
+    /// Save the layouts and put back anything weft holds. Idempotent: the
+    /// app calls it on quit, and a signal may get there first.
+    public func stop() {
+        let first: Bool = stopLock.withLock {
+            defer { stopped = true }
+            return !stopped
+        }
+        guard first else { return }
+        fputs("weftd: stopping\n", stderr)
+        daemon.stop()
+    }
+
+    /// Run a command line as if it came from the socket (`weftctl` syntax),
+    /// without a round trip. For the menu: the reply is the error, if any.
+    public func post(_ command: String) {
+        daemon.postCommand(command)
+    }
+
+    /// SIGTERM is how launchd stops a service (`weftctl service stop`,
+    /// logout): save, then go. Through the app, so AppKit tears down too.
+    private func installSignalHandlers() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { [weak self] in
+                fputs("weftd: caught signal \(sig), exiting\n", stderr)
+                self?.stop()
+                exit(0)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    /// A Finder- or launchd-started app has nowhere useful for stderr, and
+    /// stderr is the engine's log: `weftctl logs` and a bug report read it
+    /// from `logURL`. A terminal run (`swift run weft-bar`) keeps it on
+    /// screen.
+    private static func redirectLogIfDetached() {
+        guard isatty(STDERR_FILENO) == 0 else { return }
+        try? FileManager.default.createDirectory(at: WeftService.logDirectory, withIntermediateDirectories: true)
+        // Keep the file from growing for ever: start a fresh one past 5 MB,
+        // keeping the previous run's as `.1`.
+        let fm = FileManager.default
+        if let size = (try? fm.attributesOfItem(atPath: logURL.path))?[.size] as? Int, size > 5_000_000 {
+            let old = logURL.appendingPathExtension("1")
+            try? fm.removeItem(at: old)
+            try? fm.moveItem(at: logURL, to: old)
+        }
+        let fd = open(logURL.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        guard fd >= 0 else { return }
+        dup2(fd, STDERR_FILENO)
+        dup2(fd, STDOUT_FILENO)
+        close(fd)
+    }
 }
-let privateAPI = PrivateAPI.report
-fputs("weftd: \(privateAPI.macOS) — \(privateAPI.summary)\n", stderr)
-if let lost = privateAPI.missing.first(where: { PrivateAPI.essential.contains($0) }) {
-    fputs("weftd: \(lost) is missing on this macOS — windows cannot be tiled until weft is updated\n", stderr)
-}
-
-// Check Accessibility without triggering a macOS modal prompt
-if !Permissions.accessibility() {
-    fputs("weftd: accessibility permission missing\n", stderr)
-}
-
-guard let daemon = Daemon() else { exit(1) }
-let path = IPCPaths.socketPath()
-fputs("weftd: listening on \(path)\n", stderr)
-let server = IPCServer(path: path) { line, conn in
-    daemon.handle(line: line, conn: conn)
-}
-
-// The socket loop is a blocking accept(); it goes on a background thread so
-// the MAIN THREAD CAN RUN A RUN LOOP.
-//
-// This is load-bearing, not tidiness. NSWorkspace notifications
-// (didLaunchApplication, didTerminateApplication, activeSpaceDidChange) and
-// CGDisplayRegisterReconfigurationCallback are all delivered through the main
-// run loop. With `server.run()` on the main thread none of them ever fired,
-// so the daemon never learned that:
-//   - an app launched  → its windows were never discovered or tiled
-//   - the active space changed by any means other than weft's own `space
-//     focus` → every subsequent command operated on the wrong space
-//   - a display was added, removed or resized
-// AX observers were unaffected (they own a run loop on their own thread),
-// which is why *some* events still arrived and made the gap hard to see.
-DispatchQueue.global(qos: .userInitiated).async {
-    server.run()
-}
-signal(SIGTERM, SIG_IGN)
-signal(SIGINT, SIG_IGN)
-let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-termSource.setEventHandler {
-    fputs("weftd: caught SIGTERM, exiting\n", stderr)
-    daemon.stop()
-    exit(0)
-}
-termSource.resume()
-
-let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-intSource.setEventHandler {
-    fputs("weftd: caught SIGINT, exiting\n", stderr)
-    daemon.stop()
-    exit(0)
-}
-intSource.resume()
-
-// First sweep after the listener is up, so a `weftctl` or a menu-bar app that
-// reconnects the instant launchd restarts the service finds a socket rather
-// than a refused connection.
-daemon.start()
-CFRunLoopRun()

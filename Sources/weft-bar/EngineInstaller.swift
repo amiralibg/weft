@@ -1,10 +1,12 @@
 import Foundation
+import WeftPlatform
 
-/// Installs weft's engine from inside WeftBar.app.
+/// Puts weft in place from inside WeftBar.app.
 ///
-/// This is what lets installing weft be "open the app": the bundle carries
-/// `weftd` and `weftctl`, and on launch WeftBar puts them in place, signs
-/// them, seeds a config and starts the service. The work itself is
+/// This is what lets installing weft be "open the app". The engine runs in
+/// this app (0.9.25), so what is left to install is around it: `weftctl` on
+/// the PATH, the app signed with this Mac's own identity so its permissions
+/// survive updates, a config, and the login service that starts the app. The work itself is
 /// `app-install.sh`, shipped in the bundle next to the same `lib-codesign.sh`
 /// and `lib-agents.sh` that install.sh uses — one implementation of the
 /// signing that keeps permissions alive across updates, not a Swift port of
@@ -30,15 +32,18 @@ enum EngineInstaller {
         Bundle.main.url(forResource: "app-install", withExtension: "sh")
     }
 
-    /// The engine is missing, or is a different version from the one this
-    /// app carries — the app was updated by replacing it, and the engine has
-    /// not caught up. Either way the app installs what it carries.
+    /// Nothing is installed yet, the installed `weftctl` is a different
+    /// version from the one this app carries (the app was updated by
+    /// replacing it), the login service starts some other copy of the app,
+    /// or a 0.9.24 `weftd` is still around. Either way the app installs.
     static func needsInstall() -> Bool {
         guard let bundled = bundledWeftctl, script != nil else { return false }
         let installed = binDir.appendingPathComponent("weftctl")
         guard FileManager.default.isExecutableFile(atPath: installed.path) else { return true }
+        if FileManager.default.fileExists(atPath: WeftService.legacyPlistURL.path) { return true }
+        if !EngineHost.serviceIsOurs { return true }
         // An unreadable bundled version is a broken bundle, not a reason to
-        // overwrite a working engine.
+        // overwrite a working install.
         guard let want = version(of: bundled) else { return false }
         return version(of: installed) != want
     }

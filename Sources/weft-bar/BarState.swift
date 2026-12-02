@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import WeftCore
 import WeftIPC
 
 /// What the menu bar draws, kept up to date without the main thread ever
@@ -22,6 +23,11 @@ final class BarState: ObservableObject {
     @Published private(set) var windows: [BarWindowStatus] = []
     @Published private(set) var focusedDisplay: String?
     @Published private(set) var focusedFloating: Bool?
+    /// The showing desktop's tiles and the focused one, for the glyph.
+    @Published private(set) var tiles: [BarTile]?
+    @Published private(set) var focusedWindow: WindowID?
+    /// The key table in use ("default" when none is).
+    @Published private(set) var mode = "default"
     /// Nil until the first answer arrives; false once the daemon has been
     /// asked and did not reply.
     @Published private(set) var daemonUp: Bool?
@@ -39,6 +45,8 @@ final class BarState: ObservableObject {
     var onChange: (() -> Void)?
     /// A keybind or gesture that weft could not carry out, and why.
     var onCommandFailed: ((_ command: String, _ message: String) -> Void)?
+    /// weft.toml was saved and reloaded, or failed to.
+    var onConfigReloaded: ((_ ok: Bool, _ message: String) -> Void)?
 
     private var refreshing = false
     private var refreshAgain = false
@@ -79,6 +87,9 @@ final class BarState: ObservableObject {
                 self.windows = next.windows
                 self.focusedDisplay = next.focusedDisplay
                 self.focusedFloating = next.focusedFloating
+                self.tiles = next.tiles
+                self.focusedWindow = next.focusedWindow
+                self.mode = next.mode ?? "default"
                 self.daemonUp = next.reachable
                 if let needsRestart = next.needsRestart {
                     self.needsRestart = needsRestart
@@ -112,6 +123,9 @@ final class BarState: ObservableObject {
         let failed: @Sendable (String, String) -> Void = { [weak self] command, message in
             Task { @MainActor in self?.onCommandFailed?(command, message) }
         }
+        let reloaded: @Sendable (Bool, String) -> Void = { [weak self] ok, message in
+            Task { @MainActor in self?.onConfigReloaded?(ok, message) }
+        }
         Task.detached(priority: .utility) {
             var retryDelayMs = 50
             while !token.isCancelled {
@@ -121,6 +135,9 @@ final class BarState: ObservableObject {
                 }, onFailure: { command, message in
                     guard !token.isCancelled else { return }
                     failed(command, message)
+                }, onReload: { ok, message in
+                    guard !token.isCancelled else { return }
+                    reloaded(ok, message)
                 })
                 // Reconnect promptly on restart: start fast (50ms) so a restarting
                 // daemon is caught the moment it rebinds its socket, then back off
@@ -151,6 +168,9 @@ final class BarState: ObservableObject {
         var windows: [BarWindowStatus] = []
         var focusedDisplay: String?
         var focusedFloating: Bool?
+        var tiles: [BarTile]?
+        var focusedWindow: WindowID?
+        var mode: String?
         var reachable = false
         var needsRestart: Bool?
         var permissionsReady: Bool?
@@ -176,6 +196,9 @@ final class BarState: ObservableObject {
             windows: state.windows,
             focusedDisplay: state.focusedDisplay,
             focusedFloating: state.focusedFloating,
+            tiles: state.tiles,
+            focusedWindow: state.focusedWindow,
+            mode: state.mode,
             reachable: true
         )
         if checkPermissions,

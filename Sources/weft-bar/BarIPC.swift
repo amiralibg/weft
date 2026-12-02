@@ -31,17 +31,19 @@ public enum BarIPC {
     /// weft could not carry out: the command and why.
     public static func subscribeToState(
         onEvent: @escaping () -> Void,
-        onFailure: @escaping (_ command: String, _ message: String) -> Void = { _, _ in }
+        onFailure: @escaping (_ command: String, _ message: String) -> Void = { _, _ in },
+        onReload: @escaping (_ ok: Bool, _ message: String) -> Void = { _, _ in }
     ) -> Bool {
         IPCClient.subscribe(
-            path: IPCPaths.socketPath(), command: "subscribe stateChanged commandFailed"
+            path: IPCPaths.socketPath(), command: "subscribe stateChanged commandFailed modeChanged configReloaded"
         ) { line in
             guard let data = line.data(using: .utf8),
                   let event = try? JSONDecoder().decode(StreamEvent.self, from: data)
             else { return }
             switch event.kind {
-            case "stateChanged": onEvent()
+            case "stateChanged", "modeChanged": onEvent()
             case "commandFailed": onFailure(event.title ?? "", event.message ?? "")
+            case "configReloaded": onReload(event.title == "ok", event.message ?? "")
             default: break
             }
         }

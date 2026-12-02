@@ -9,7 +9,7 @@ import WeftCore
 /// supposed to fix the problem.
 public enum Logs {
     static func sources() -> [URL] {
-        var out = [ServiceManager.errLogURL, ServiceManager.logURL]
+        var out = [ServiceManager.errLogURL]
         out += ServiceManager.legacyLogPaths.map { URL(fileURLWithPath: $0) }
         return out.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
@@ -19,7 +19,7 @@ public enum Logs {
         guard !found.isEmpty else {
             fputs(
                 "weftctl: no log yet at \(ServiceManager.logDirectory.path)\n"
-                    + "         weftd writes one as soon as it starts — "
+                    + "         weft writes one as soon as it starts — "
                     + "check 'weftctl service status'.\n",
                 stderr
             )

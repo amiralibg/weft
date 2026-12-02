@@ -1,0 +1,9 @@
+#!/bin/sh
+# weft 0.9.25 and later have no weftd: the engine runs inside WeftBar.app.
+#
+# This stub exists only so the installer inside 0.9.24 and earlier — which is
+# what their "Update to weft…" menu item runs — still finds the bin/weftd it
+# copies, and the upgrade completes. The new weftctl it installs then removes
+# this file and the old weftd login service.
+echo "weftd: weft runs inside WeftBar.app since 0.9.25 — open WeftBar instead" >&2
+exit 0

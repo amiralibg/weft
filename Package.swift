@@ -5,7 +5,6 @@ let package = Package(
     name: "weft",
     platforms: [.macOS(.v15)],
     products: [
-        .executable(name: "weftd", targets: ["weftd"]),
         .executable(name: "weftctl", targets: ["weftctl"]),
         .executable(name: "weft-bar", targets: ["weft-bar"]),
         // The engine Shuttle (github.com/amiralibg/shuttle) builds on: private
@@ -45,8 +44,10 @@ let package = Package(
         .target(name: "WeftBarConfig", dependencies: []),
         .target(name: "WeftInput", dependencies: ["WeftCore"]),
         .target(name: "WeftIPC", dependencies: ["WeftCore"]),
-        .executableTarget(
-            name: "weftd",
+        // The engine: tiling, keybinds, the socket. A library hosted by
+        // WeftBar.app since 0.9.25, when weftd and WeftBar became one app.
+        .target(
+            name: "WeftEngine",
             dependencies: ["WeftCore", "WeftPlatform", "WeftConfig", "WeftInput", "WeftIPC"]
         ),
         .executableTarget(
@@ -62,6 +63,7 @@ let package = Package(
         .executableTarget(
             name: "weft-bar",
             dependencies: [
+                "WeftEngine",
                 "WeftCore", "WeftPlatform", "WeftIPC", "WeftConfig",
                 "WeftBarConfig", "SkyLightShim",
             ]

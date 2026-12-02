@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Full weft install: binaries + WeftBar.app + config + launchd service.
+# Full weft install from a clone: WeftBar.app (the engine runs inside it),
+# weftctl, a config, and the login service.
 #
 #   ./scripts/install.sh              # user install (~/.local/bin, ~/Applications)
 #   PREFIX=/opt/homebrew ./scripts/install.sh   # system-wide bins (needs write perm)
 #
 # After install, launch WeftBar once — its Setup window walks through the
-# Privacy permissions one pane at a time. Grants take effect live: weftd
+# Privacy permissions one pane at a time. Grants take effect live: weft
 # re-tries the event tap on every check, so flipping a switch is the whole
-# interaction and nothing needs restarting.
+# interaction.
 set -e
 
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,11 +34,10 @@ if [ -n "$SIGN_IDENTITY" ]; then
     # Non-fatal: an unsigned weft runs fine, it just loses its permissions on
     # the next rebuild. Half an install is worse than an unsigned one.
     SIGNED=1
-    weft_codesign com.weft.weftd   "$DIR/.build/release/weftd"    "$SIGN_IDENTITY" || SIGNED=0
     weft_codesign com.weft.weftctl "$DIR/.build/release/weftctl"  "$SIGN_IDENTITY" || SIGNED=0
     weft_codesign com.weft.bar     "$DIR/.build/release/weft-bar" "$SIGN_IDENTITY" || SIGNED=0
     if [ "$SIGNED" = 1 ]; then
-        echo "    identity fingerprint: $(weft_signing_fingerprint "$DIR/.build/release/weftd")"
+        echo "    identity fingerprint: $(weft_signing_fingerprint "$DIR/.build/release/weftctl")"
         echo "    grants survive future rebuilds as long as this identity is kept"
     else
         echo "    WARNING: signing failed — macOS will drop weft's permissions on the next rebuild"
@@ -46,15 +46,19 @@ else
     echo "==> WARNING: no signing identity — permissions will be dropped by the next rebuild"
 fi
 
-echo "==> installing binaries to $BINDIR"
+echo "==> installing weftctl to $BINDIR"
 mkdir -p "$BINDIR"
-cp "$DIR/.build/release/weftd" "$DIR/.build/release/weftctl" "$DIR/.build/release/weft-bar" "$BINDIR/"
+cp "$DIR/.build/release/weftctl" "$BINDIR/"
+# Since 0.9.25 there is no weftd: retire the old daemon and its service.
+launchctl bootout "gui/$(id -u)/com.weft.weftd" >/dev/null 2>&1 || true
+rm -f "$BINDIR/weftd" "$BINDIR/weft-bar" "$HOME/Library/LaunchAgents/com.weft.weftd.plist"
 
 echo "==> bundling WeftBar.app"
 WEFT_SELFSIGN_IDENTITY="$SIGN_IDENTITY" "$DIR/scripts/build-app.sh"
 
 echo "==> installing WeftBar.app to $APPDIR"
 mkdir -p "$APPDIR"
+"$BINDIR/weftctl" service stop >/dev/null 2>&1 || true
 rm -rf "$APPDIR/WeftBar.app"
 cp -R "$DIR/build/WeftBar.app" "$APPDIR/WeftBar.app"
 
@@ -97,14 +101,8 @@ if [ "${WEFT_PAUSE_WM:-0}" = 1 ]; then
     weft_stop_wms
 fi
 
-echo "==> installing launchd service"
-"$BINDIR/weftctl" service install || true
-
-echo "==> health check"
-"$BINDIR/weftctl" doctor || true
-
-# Give weftd a moment to initialize its socket before WeftBar asks it anything.
-sleep 1
+echo "==> registering weft to start at login"
+"$BINDIR/weftctl" service install --app "$APPDIR/WeftBar.app" --no-start || true
 
 echo
 if [ "${WEFT_NO_OPEN:-0}" = 1 ]; then
@@ -122,40 +120,21 @@ cat <<'EOF'
 What Setup is about to ask you for
 --------------------------------------------------------------------------
 
-Three permissions. ALL belong to the engine, which is a separate binary
-called `weftd` — not to WeftBar, the menu-bar app you can see. macOS grants
-these per binary, so granting them to WeftBar would do nothing at all.
+Three permissions, all for WeftBar. weft is one app: the engine that moves
+windows and runs your keybinds lives inside it.
 
   Accessibility     moving, resizing and focusing windows
   Input Monitoring  keybinds and mouse gestures
-  Screen Recording  reading window titles
+  Screen Recording  reading window titles (optional)
 
-Screen Recording is not about recording anything. Without it macOS blanks
-out the title of every window weft did not open itself, so rules that match
-on a window title match nothing and the window switcher lists empty rows.
+Setup opens each System Settings pane in turn. In each one, find the row
+named  WeftBar  and turn its switch ON. If it is ALREADY on, turn it off and
+on again: this install signed weft with a stable identity, and a switch left
+over from an older build may be on for a program that no longer exists.
+Updates from here on keep their permissions.
 
-Setup opens each System Settings pane in turn. In each one:
-
-  1. Look down the list for a row named  weftd
-  2. Turn its switch ON  --  and if it is ALREADY on, turn it off and
-     on again (see below)
-  3. If macOS offers to quit and reopen something, choose "Later"
-
-Why "off and on again": macOS ties a permission to the exact program that
-was granted it, and until this version weft was not signed, so every
-rebuild produced a program macOS considered different — while leaving the
-switch visibly ON for the old one. This install signs weft with a stable
-identity, so it is the LAST time you have to do this. Updates from here on
-keep their permissions.
-
-That is the whole job. Weft notices the switch within a second and moves
-itself on to the next permission — no restart, no clicking Continue.
-
-If macOS asks first, choose "Open System Settings". If there is still no
-weftd row in a list, click "No weftd row in the list?" in the Setup window.
-It reveals weftd in Finder and copies its path, so you can drag it onto
-the list, or use + and Cmd-Shift-G to paste the path. (The + browser
-cannot reach ~/.local/bin on its own: a dotted folder is hidden.)
+If there is still no WeftBar row, click "No WeftBar row in the list?" in the
+Setup window, which shows the app in Finder so you can drag it in.
 
 --------------------------------------------------------------------------
 

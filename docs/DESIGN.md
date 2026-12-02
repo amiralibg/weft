@@ -64,6 +64,11 @@ Everything below is designed to fix those specifically.
 
 ## 3. Architecture
 
+> Since 0.9.25 there is no separate `weftd` process: the engine below is the
+> `WeftEngine` library, hosted inside WeftBar.app (§31). The queues, the
+> reducer and the socket are unchanged; "weftd" in this document means the
+> engine wherever it runs.
+
 ```
   ┌─ input thread ──────────────────────────┐
   │  CGEventTap (kCGHeadInsertEventTap)     │   never does work inline;
@@ -2278,3 +2283,73 @@ way.
 it points at: window 2 joining 1's left half with the third column untouched,
 and the reported case — bottom-right window west — landing above 1 with the
 east column frame for frame what it was.
+
+## 31. One app — 2026-12-02 (0.9.25)
+
+weft was two programs: `weftd`, a launchd daemon that tiled and ran the
+keybinds, and WeftBar, the menu-bar app that talked to it over the socket.
+Shuttle, built on the same WeftKit, is one app, and it felt more finished for
+it: one thing to install, one row in each Privacy pane, Quit means quit. The
+split had bought nothing a user could see. It cost a second set of TCC grants
+(and the "grant it to weftd, not WeftBar" paragraph every install printed), a
+"Quit Menu Bar Only" item, a reconnect loop, a version-skew path for a bar
+newer than its engine, and an engine that could not draw anything of its own.
+
+**What moved.** `Sources/weftd` became the `WeftEngine` library; its top-level
+`main` became `WeftEngine.start()`. WeftBar calls it at launch, once
+`NSApplication` exists — the engine lives on the main run loop's NSWorkspace
+notifications, and a process whose events are read is not one the
+WindowServer waits on (§ SpaceControl.tilingAreas). The socket stays:
+`weftctl`, Setup and the menu still speak it, in-process or not.
+
+**The login service** (`WeftService`, label `com.weft.app`) starts the app's
+own executable, with `KeepAlive.SuccessfulExit = false`: a crash brings weft
+back, Quit Weft (a clean exit) does not. Opened by hand while the service is
+registered to it, the app hands over to launchd and exits, so the weft that
+runs is always the one that comes back after a crash. A second copy steps
+aside before touching anything and passes on any window it was asked to open
+(`--settings`, `--setup`) by notification and a file.
+
+**Signing.** Grants now belong to the app (`com.weft.bar`). A downloaded app is
+ad-hoc signed, a new program to TCC every release, so `app-install.sh` builds
+a copy signed with this Mac's identity beside the running app, swaps it in,
+and the app relaunches into it. Installs from the scripts sign the bundle
+before it is opened.
+
+**Upgrades from 0.9.24.** Its updater runs its own `install-release.sh`, which
+copies `bin/weftd`; the archive carries a stub there (`scripts/compat/weftd`)
+so that upgrade completes. The new `weftctl service install` it then runs
+removes the old agent and binary; every installer, Setup and `weftctl doctor`
+check for them too.
+
+**What it made possible.** The drop preview for a carried tile is a window the
+engine draws itself (`DropPreview`), and the menu bar draws the desktop's
+tiles from the same layout the engine applies.
+
+## 32. Windows moved by hand, or by their app — 2026-12-02
+
+Taken from Shuttle's `checkGeometry`. A move or resize nobody in weft asked
+for is judged once things are quiet and the mouse button is up:
+
+- **The left button was down** when it moved: the user. An edge drag moves the
+  border on that side (`Tree.absorbingHandResize`, the same edit a border
+  drag makes), so the size is kept and the neighbour makes room. A title-bar
+  drag goes back to its tile. Rearranging is the modifier drag's job, which
+  shows its drop zone before anything changes (`DropZone`, `Tree.dropping`).
+- **Dropped on another display**: macOS has filed it on that display's
+  desktop, and a sweep takes membership from macOS, so it joins that layout.
+- **No button**: the app moved its own window. Back into its tile — but more
+  than three corrections of the same slot inside ten seconds and weft stops
+  writing that slot (`appHeld`) until the layout gives the window a different
+  one, or `refresh` clears it. Shuttle gives up after one; weft allows a few,
+  because apps that restore their saved frame twice while opening are common
+  and must still be tiled.
+
+Weft's own gestures (border drags, carried tiles) mute the observer while the
+button is down and lay the desktop out themselves on release.
+
+After the focused tile closes, macOS picks the next focus — often another app
+on another display. For 0.6 s, focus landing off that desktop is sent to the
+tile that took the closed one's space, once; a click or a command in that time
+is the user choosing, and wins. Shuttle holds its ribbon still after a close
+for the same reason.

@@ -147,6 +147,10 @@ reserve = 0
 # Even out every split on this space.
 "alt-b" = "balance"
 
+# Put every window back in its tile, after something knocked the layout out of
+# shape. `refresh reset` also evens out every split and leaves zoom-fullscreen.
+"alt-shift-0" = "refresh"
+
 # To keep an app's windows on every desktop (a video, a chat), right-click its
 # Dock icon and choose Options › All Desktops. weft floats those windows.
 

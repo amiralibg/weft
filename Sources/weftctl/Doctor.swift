@@ -57,7 +57,7 @@ public enum Doctor {
         else {
             // An older daemon has no such query. Say what the file asks for
             // rather than nothing — it is still the more useful half.
-            print("    - Workspaces: \(validated.spaces.count) declared (weftd did not answer)")
+            print("    - Workspaces: \(validated.spaces.count) declared (weft did not answer)")
             return nil
         }
 
@@ -86,7 +86,7 @@ public enum Doctor {
               let data = response.output?.data(using: .utf8),
               let live = try? JSONDecoder().decode([SpaceStatus].self, from: data)
         else {
-            print("    - Workspaces: weftd is not running, cannot check the space labels")
+            print("    - Workspaces: weft is not running, cannot check the space labels")
             return
         }
         // Ask the daemon which labels landed on a desktop rather than
@@ -156,10 +156,10 @@ public enum Doctor {
         var allOk = true
 
         // 1. Accessibility
-        // Ask the DAEMON, not ourselves. TCC is per binary, so weftctl's own
-        // grants say nothing about weftd's — and reporting them as if they did
-        // is how a green doctor sat next to a weftd that could not move a
-        // single window or receive a single keybind.
+        // Ask the ENGINE, not ourselves. TCC is per program, so weftctl's own
+        // grants say nothing about WeftBar's — the app the engine runs in
+        // since 0.9.25 — and reporting them as if they did is how a green
+        // doctor sat next to a weft that could not move a single window.
         struct DaemonPermissions: Decodable {
             var binary: String
             var accessibility: Bool
@@ -185,13 +185,13 @@ public enum Doctor {
         }
 
         if let p = daemonPerms {
-            print("    Permissions below are weftd's own, read from the running daemon:")
+            print("    Permissions below are WeftBar's own (the engine runs in it):")
             print("    \(p.binary)")
             // Said before the individual verdicts, because it changes how to
-            // read all of them: an unsigned weftd that was rebuilt shows as
+            // read all of them: an unsigned WeftBar that was rebuilt shows as
             // granted in System Settings while being trusted for nothing.
             if p.stableIdentity == false {
-                print("[!] weftd is not signed with a stable identity.")
+                print("[!] WeftBar is not signed with a stable identity.")
                 print("    macOS ties a permission to the exact program it was granted to, so")
                 print("    rebuilding weft invalidates every grant below WITHOUT clearing the")
                 print("    switch in System Settings. If a switch reads as on and weft still")
@@ -200,19 +200,18 @@ public enum Doctor {
                 print("    happening on future updates.")
             }
             if p.accessibility {
-                print("[✓] Accessibility (weftd): Granted")
+                print("[✓] Accessibility (WeftBar): Granted")
             } else {
-                print("[✗] Accessibility (weftd): MISSING — weftd cannot move any window.")
+                print("[✗] Accessibility (WeftBar): MISSING — weft cannot move any window.")
                 print("    System Settings -> Privacy & Security -> Accessibility.")
-                print("    weftd asks on launch, so it should already be listed — switch it on.")
-                print("    If it is not there, add this (the folder is hidden, so drag it from")
-                print("    Finder or use the picker's Cmd-Shift-G):")
+                print("    WeftBar asks on launch, so it should already be listed — switch it on.")
+                print("    If it is not there, add the app with the + button:")
                 print("      \(p.binary)")
                 allOk = false
             }
             if p.tapLive {
                 if p.inputMonitoring {
-                    print("[✓] Input Monitoring (weftd): granted, event tap installed (keybinds live)")
+                    print("[✓] Input Monitoring (WeftBar): granted, event tap installed (keybinds live)")
                 } else {
                     // Not a warning. macOS lets an Accessibility-trusted
                     // process open an event tap, so keybinds are genuinely
@@ -220,27 +219,27 @@ public enum Doctor {
                     // saying "granted" here would credit the user with a
                     // switch they never flipped, and they would go looking
                     // for it.
-                    print("[✓] Input Monitoring (weftd): switch off, but the event tap is live")
+                    print("[✓] Input Monitoring (WeftBar): switch off, but the event tap is live")
                     print("    Accessibility covers the tap, so every keybind fires. Turning")
                     print("    Input Monitoring on as well is harmless and makes it explicit.")
                 }
             } else {
-                print("[✗] Input Monitoring (weftd): tap NOT installed — no keybind will fire.")
+                print("[✗] Input Monitoring (WeftBar): tap NOT installed — no keybind will fire.")
                 print("    (TCC switch reads \(p.inputMonitoring ? "on" : "off").)")
                 print("    System Settings -> Privacy & Security -> Input Monitoring.")
-                print("    weftd asks when the tap fails, so it should already be listed —")
+                print("    WeftBar asks when the tap fails, so it should already be listed —")
                 print("    switch it on. If it is not there, add:")
                 print("      \(p.binary)")
-                print("    The daemon retries the tap on every check, so it goes live as")
+                print("    weft retries the tap on every check, so it goes live as")
                 print("    soon as the switch flips — no restart needed. If it stays off")
                 print("    after a minute: weftctl service restart")
                 allOk = false
             }
         } else {
             // No daemon to ask. Report our own status, and say whose it is.
-            print("[○] weftd is not running — cannot read its permissions.")
+            print("[○] weft is not running — cannot read its permissions.")
             print("    The values below are THIS binary's and do not decide whether")
-            print("    weft works. Start the daemon and re-run: weftctl service start")
+            print("    weft works. Open WeftBar and re-run: weftctl service start")
             print("    weftctl Accessibility: \(AXIsProcessTrusted() ? "granted" : "missing")")
             print("    weftctl Input Monitoring: \(CGPreflightListenEventAccess() ? "granted" : "missing")")
         }
@@ -258,8 +257,8 @@ public enum Doctor {
         } else {
             print("[○] Screen Recording: not granted — titles come from Accessibility instead.")
             print("    Nothing is broken by this. To grant it anyway, open Setup and")
-            print("    use the Screen Recording step, which lists weftd for you:")
-            print("      \(daemonPerms?.binary ?? "weftd")")
+            print("    use the Screen Recording step, which lists WeftBar for you:")
+            print("      \(daemonPerms?.binary ?? "WeftBar.app")")
         }
 
         // 1d. A newer release. Cache only — `doctor` must work offline and
@@ -400,21 +399,28 @@ public enum Doctor {
             print("[\u{25CB}] Configuration: Not found at \(configURL.path) (defaults will be used)")
         }
 
+        // 6b. A 0.9.24 daemon left behind: two engines on the same windows.
+        if FileManager.default.fileExists(atPath: WeftService.legacyPlistURL.path) {
+            print("[!] The 0.9.24 weftd login service is still registered (\(WeftService.legacyPlistURL.path)).")
+            print("    weft runs inside WeftBar now; `weftctl service install` removes the old one.")
+            allOk = false
+        }
+
         // 7. Daemon IPC
         let sockPath = IPCPaths.socketPath()
         if let response = IPCClient.sendCommand(path: sockPath, command: "query state") {
             if response.ok {
-                print("[\u{2713}] Daemon (weftd): Running and responsive")
+                print("[\u{2713}] Daemon (WeftBar): Running and responsive")
                 if let out = response.output {
                     let preview = out.components(separatedBy: "\n").prefix(3).joined(separator: "\n    ")
                     print("    \(preview)")
                 }
             } else {
-                print("[\u{2717}] Daemon (weftd): Returned error: \(response.error ?? "unknown")")
+                print("[\u{2717}] Daemon (WeftBar): Returned error: \(response.error ?? "unknown")")
                 allOk = false
             }
         } else {
-            print("[\u{25CB}] Daemon (weftd): Not currently running at \(sockPath)")
+            print("[\u{25CB}] Daemon (WeftBar): Not currently running at \(sockPath)")
         }
 
         print("---")

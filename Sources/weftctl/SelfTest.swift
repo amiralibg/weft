@@ -27,17 +27,19 @@ enum LiveSelfTest {
     }
 }
 
-// `weftctl bench idle [seconds]` — what weftd costs while nothing happens.
+// `weftctl bench idle [seconds]` — what weft costs while nothing happens.
 enum IdleBench {
     static let cpuBudgetPercent = 0.5
-    static let memoryBudgetMB = 40.0
+    // The engine and its menu-bar app are one process since 0.9.25, AppKit
+    // and SwiftUI included; 40 MB was weftd alone.
+    static let memoryBudgetMB = 120.0
 
     static func run(seconds: Int) -> Bool {
         guard let pid = weftdPID() else {
-            fputs("weftctl: weftd is not running\n", stderr)
+            fputs("weftctl: weft is not running\n", stderr)
             return false
         }
-        print("Sampling weftd (pid \(pid)) for \(seconds) s. Leave the machine alone…")
+        print("Sampling weft (pid \(pid)) for \(seconds) s. Leave the machine alone…")
         guard let start = sample(pid) else { return false }
         Thread.sleep(forTimeInterval: TimeInterval(seconds))
         guard let end = sample(pid) else { return false }
@@ -50,7 +52,7 @@ enum IdleBench {
     }
 
     private static func weftdPID() -> Int32? {
-        let out = shell("/usr/bin/pgrep", ["-x", "weftd"])
+        let out = shell("/usr/bin/pgrep", ["-x", "WeftBar"])
         return out.split(separator: "\n").first.flatMap { Int32($0) }
     }
 
