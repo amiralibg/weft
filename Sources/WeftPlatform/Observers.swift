@@ -353,7 +353,10 @@ public final class ObserverSet: @unchecked Sendable {
     }
 
     private func watchOnLoop(pids: [Int32], windows: [(WindowID, Int32)]) {
-        for pid in pids where appObservers[pid] == nil {
+        // Never this process: an observer on WeftBar's own windows would be
+        // served by AppKit on this thread, off the main thread.
+        let me = ProcessInfo.processInfo.processIdentifier
+        for pid in pids where appObservers[pid] == nil && pid != me {
             let appEl = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(appEl, 0.15)
             var observer: AXObserver?
@@ -385,7 +388,7 @@ public final class ObserverSet: @unchecked Sendable {
             appObservers[pid] = observer
             appElements[pid] = appEl
         }
-        for (wid, pid) in windows where windowElements[wid] == nil {
+        for (wid, pid) in windows where windowElements[wid] == nil && pid != me {
             guard let observer = appObservers[pid] else { continue }  // no AX for this app
             guard let el = windowElement(pid: pid, wid: wid) else { continue }
             let refcon = UnsafeMutableRawPointer(bitPattern: UInt(wid))

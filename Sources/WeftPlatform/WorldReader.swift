@@ -352,7 +352,7 @@ public enum WorldReader {
     /// queue or from any code an observer event can reach.
     static func axBoundWindowIDs(pids: Set<Int32>) -> Set<WindowID> {
         var out = Set<WindowID>()
-        for pid in pids {
+        for pid in pids where pid != ownPID {
             let appEl = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(appEl, 0.15)
             var value: CFTypeRef?

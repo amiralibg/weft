@@ -235,7 +235,7 @@ public final class AXApplier: @unchecked Sendable {
             element = lock.withLock { windowElements[wid] }
         }
         guard let el = element else { return nil }
-        return queue(for: pid).sync { self.classifyOnQueue(el: el, wid: wid) }
+        return onQueue(for: pid) { self.classifyOnQueue(el: el, wid: wid) }
     }
 
     /// The AX reads behind `classify`. Caller must already be on `wid`'s app
@@ -959,7 +959,7 @@ public final class AXApplier: @unchecked Sendable {
     /// Blocking raise. Only for callers that must observe the new z-order
     /// before returning; the command path uses `raise` instead.
     public func raiseSync(_ wid: WindowID, pid: Int32) {
-        queue(for: pid).sync {
+        onQueue(for: pid) {
             let el: AXUIElement? = self.lock.withLock { self.windowElements[wid] }
             if let el {
                 AXUIElementPerformAction(el, kAXRaiseAction as CFString)
@@ -987,7 +987,7 @@ public final class AXApplier: @unchecked Sendable {
     public func placeSynchronously(_ wid: WindowID, pid: Int32, at frame: Frame) -> Bool {
         guard resolveElement(for: wid, pid: pid) != nil else { return false }
         var ok = false
-        queue(for: pid).sync { ok = self.setFrameOnQueue(frame, wid: wid, pid: pid) == nil }
+        onQueue(for: pid) { ok = self.setFrameOnQueue(frame, wid: wid, pid: pid) == nil }
         return ok
     }
 
@@ -1016,7 +1016,7 @@ public final class AXApplier: @unchecked Sendable {
         // rescue outright and left the window exactly where it was.
         guard resolveElement(for: wid, pid: pid) != nil else { return false }
         var ok = false
-        queue(for: pid).sync {
+        onQueue(for: pid) {
             let nudge = Frame(x: frame.x + 5, y: frame.y + 5, width: frame.width, height: frame.height)
             _ = self.setFrameOnQueue(nudge, wid: wid, pid: pid)
             ok = self.setFrameOnQueue(frame, wid: wid, pid: pid) == nil
@@ -1393,8 +1393,24 @@ public final class AXApplier: @unchecked Sendable {
         lock.withLock { minimums }
     }
 
+    /// This process. Since 0.9.25 the engine runs inside WeftBar, so some
+    /// windows weft focuses (the focus sink) are its own — and an
+    /// Accessibility call into your own process is not IPC: AppKit answers it
+    /// on the calling thread, touching main-thread-only windows. Off the main
+    /// thread that is a crash (Swift's isolation check traps), so this
+    /// process's "app queue" is the main queue.
+    private static let ownPID = ProcessInfo.processInfo.processIdentifier
+
+    /// `queue(for: pid).sync`, safe for this process's own pid when already on
+    /// the main thread (where `.sync` onto main would deadlock).
+    private func onQueue<T>(for pid: Int32, _ body: () -> T) -> T {
+        if pid == Self.ownPID && Thread.isMainThread { return body() }
+        return queue(for: pid).sync(execute: body)
+    }
+
     private func queue(for pid: Int32) -> DispatchQueue {
-        lock.withLock {
+        if pid == Self.ownPID { return .main }
+        return lock.withLock {
             if let q = queues[pid] { return q }
             let q = DispatchQueue(label: "weft.ax.\(pid)")
             queues[pid] = q
@@ -1470,6 +1486,12 @@ public enum FocusedWindow {
     /// notification says which app came forward, and by the time the daemon
     /// gets round to asking, a second app may have.
     public static func of(pid: Int32) -> WindowID? {
+        // This process (WeftBar, since the engine lives in it): AppKit
+        // answers on the calling thread, and its windows are main-thread
+        // only. Ask on the main thread.
+        if pid == ProcessInfo.processInfo.processIdentifier && !Thread.isMainThread {
+            return DispatchQueue.main.sync { of(pid: pid) }
+        }
         let appEl = AXUIElementCreateApplication(pid)
         // A wedged app must not hold up focus tracking; the fallbacks below
         // and the next event both cover a miss.
