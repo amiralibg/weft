@@ -486,28 +486,45 @@ public final class InputManager: @unchecked Sendable {
             return true
         }
         guard go else { return false }
-        guard start() else { return false }
-        lock.withLock { _onTapInstalledLate }?()
+        let (ok, created) = install()
+        guard ok else { return false }
+        // Only a tap this call built is a late one. At launch the poll and
+        // the startup `start` race; the loser finds the winner's tap.
+        if created { lock.withLock { _onTapInstalledLate }?() }
         return true
     }
 
     @discardableResult
     public func start() -> Bool {
-        if tapInstalled { return true }
+        install().ok
+    }
+
+    /// Build the tap unless one is up. `created` says whether this call built
+    /// it. Checked again on the tap thread, which every install runs on in
+    /// turn: two callers that both saw no tap used to build one each, leaving
+    /// an orphan tap in the run loop.
+    private func install() -> (ok: Bool, created: Bool) {
+        if tapInstalled { return (true, false) }
         // Not until Accessibility is granted. An active tap needs it, and
         // asking for the tap without it is what makes macOS put up its own
         // "would like to control this computer" dialog — from a process with
         // no window, at startup, on top of the Setup window whose job is
         // exactly that permission. The check is silent; the retry loop
         // creates the tap the moment the switch is on.
-        guard AXIsProcessTrusted() else { return false }
+        guard AXIsProcessTrusted() else { return (false, false) }
         let done = DispatchSemaphore(value: 0)
         let result = StartResult()
+        let created = StartResult()
         // Tap creation + source install happen on the tap thread, so the
         // runloop that owns the source is the one that runs it.
         loop.perform { [weak self] in
             guard let self else {
                 result.value = false
+                done.signal()
+                return
+            }
+            if let tap = self.box.lock.withLock({ self.box.tap }), CFMachPortIsValid(tap) {
+                result.value = true
                 done.signal()
                 return
             }
@@ -547,11 +564,12 @@ public final class InputManager: @unchecked Sendable {
                 self.box.onModeChange = { [weak self] mode in self?.forwardMode(mode) }
                 self.box.onBoundModifierDown = { [weak self] in self?.checkSecureInput() }
             }
+            created.value = true
             result.value = true
             done.signal()
         }
         _ = done.wait(timeout: .now() + 5)
-        return result.value
+        return (result.value, created.value)
     }
 
     /// Forget a tap whose port has died, so the next `start` builds a fresh

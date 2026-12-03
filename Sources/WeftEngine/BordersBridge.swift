@@ -28,6 +28,12 @@ final class BordersBridge: @unchecked Sendable {
     /// second forever — a permanent 1 Hz fork bomb in a background daemon,
     /// with a line of log each time, for a decorative border.
     private var crashRestarts = 0
+    /// When weft last spawned borders. A message sent before the new process
+    /// has registered itself is not a message: `borders key=value` with no
+    /// instance up *is* an instance, so a colour pushed right after a spawn
+    /// used to leave two borders running — the second one orphaned, invisible
+    /// to `process`, and still drawing after borders was turned off.
+    private var spawnedAt: Date?
 
     func applyConfig(_ config: BordersIntegrationConfig, currentLayout: LayoutKind? = nil, currentMode: String? = nil) {
         var toSend: [String]?
@@ -35,6 +41,7 @@ final class BordersBridge: @unchecked Sendable {
             lastConfig = config
             if !config.enabled {
                 stopInternal()
+                killRecorded()
                 appliedArgs = nil
                 currentActiveColor = nil
                 warnedMissing = false
@@ -84,7 +91,11 @@ final class BordersBridge: @unchecked Sendable {
     /// fallback colour until something else changes.
     private func send(_ arguments: [String]) {
         guard !arguments.isEmpty, let bin = findBordersBinary() else { return }
-        sends.async {
+        let settle = lock.withLock { spawnedAt.map { 0.5 - Date().timeIntervalSince($0) } } ?? 0
+        sends.async { [weak self] in
+            // Give a borders spawned a moment ago time to register, so this
+            // messages it rather than becoming a second instance.
+            if settle > 0 { usleep(UInt32(settle * 1_000_000)) }
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: bin)
             proc.arguments = arguments
@@ -101,7 +112,83 @@ final class BordersBridge: @unchecked Sendable {
             // would wedge this queue for the life of the daemon.
             let deadline = Date().addingTimeInterval(2)
             while proc.isRunning, Date() < deadline { usleep(2_000) }
+            guard proc.isRunning, let self else { return }
+            // It did become a borders of its own. Keep it if weft has none
+            // and wants one; otherwise it is a duplicate, so end it. Either
+            // way it must not be left running unrecorded, which is how
+            // turning borders off used to leave a border on screen.
+            let keep: Bool = self.lock.withLock {
+                guard self.process == nil, !self.stopped,
+                      let c = self.lastConfig, c.enabled, c.supervise
+                else { return false }
+                self.process = proc
+                self.isSupervised = true
+                self.record(proc.processIdentifier)
+                return true
+            }
+            if !keep { proc.terminate() }
         }
+    }
+
+    // MARK: Pid ledger
+
+    /// Every borders weft started, across restarts. weft runs in an app that
+    /// launchd restarts with AbandonProcessGroup, so a borders it spawned can
+    /// outlive it; the next run then took it for the user's own ("already
+    /// running outside weft") and turning borders off could not stop it.
+    private var ledgerURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/weft/borders.pids")
+    }
+
+    private func recordedPids() -> [Int32] {
+        guard let text = try? String(contentsOf: ledgerURL, encoding: .utf8) else { return [] }
+        return text.split(whereSeparator: \.isNewline).compactMap { Int32($0) }
+    }
+
+    private func writeLedger(_ pids: [Int32]) {
+        if pids.isEmpty {
+            try? FileManager.default.removeItem(at: ledgerURL)
+            return
+        }
+        try? FileManager.default.createDirectory(
+            at: ledgerURL.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try? pids.map(String.init).joined(separator: "\n")
+            .write(to: ledgerURL, atomically: true, encoding: .utf8)
+    }
+
+    /// Under `lock`.
+    private func record(_ pid: Int32) {
+        let live = recordedPids().filter(isBorders)
+        writeLedger(Array(Set(live + [pid])))
+    }
+
+    /// End every borders weft started that is not the one it supervises now.
+    /// Under `lock`. A pid that has since been reused by something else is
+    /// left alone: only a process still named `borders` is signalled.
+    private func killRecorded() {
+        let mine = process?.processIdentifier
+        var keep: [Int32] = []
+        var ended: [Int32] = []
+        for pid in recordedPids() where isBorders(pid) {
+            if pid == mine { keep.append(pid); continue }
+            kill(pid, SIGTERM)
+            ended.append(pid)
+        }
+        writeLedger(keep)
+        // Gone before anyone asks `pgrep` whether a borders is running, or
+        // the spawn that follows a restart would take it for a foreign one.
+        let deadline = Date().addingTimeInterval(0.5)
+        while ended.contains(where: { kill($0, 0) == 0 && isBorders($0) }), Date() < deadline {
+            usleep(10_000)
+        }
+    }
+
+    private func isBorders(_ pid: Int32) -> Bool {
+        var buf = [CChar](repeating: 0, count: 256)
+        guard proc_name(pid, &buf, UInt32(buf.count)) > 0 else { return false }
+        return String(cString: buf) == "borders"
     }
 
     private let sends = DispatchQueue(label: "weft.borders.send", qos: .utility)
@@ -160,6 +247,9 @@ final class BordersBridge: @unchecked Sendable {
             return false
         }
         warnedMissing = false
+        // A borders left by an earlier run of weft is weft's to replace, not
+        // the user's own.
+        if process == nil { killRecorded() }
         if isBordersAlreadyRunning() {
             if !warnedExternal {
                 warnedExternal = true
@@ -220,6 +310,8 @@ final class BordersBridge: @unchecked Sendable {
             try p.run()
             process = p
             isSupervised = true
+            spawnedAt = Date()
+            record(p.processIdentifier)
             fputs(
                 "weftd: started borders (pid \(p.processIdentifier)) "
                     + "\(config.resolvedArgs.joined(separator: " "))\n",
@@ -256,6 +348,7 @@ final class BordersBridge: @unchecked Sendable {
         lock.withLock {
             stopped = true
             stopInternal()
+            killRecorded()
         }
     }
 

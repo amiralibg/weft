@@ -2692,14 +2692,14 @@ final class Daemon: @unchecked Sendable {
     private func subscribeFilters(_ text: String) -> [String]? {
         let parts = text.split(separator: " ").map(String.init)
         guard parts.first == "subscribe" else { return nil }
-        let known: Set<String> = [
-            "--all", "windowCreated", "windowDestroyed", "windowFocused",
-            "spaceChanged", "appLaunched", "appTerminated", "displayChanged",
-            "stateChanged", "modeChanged", "commandFailed",
-        ]
+        // Every event kind there is, not a hand-kept copy of the list: that
+        // copy missed `configReloaded`, so WeftBar's own subscription was
+        // refused, it reconnected every half second for ever, and the menu
+        // bar only caught up on the next poll or space notification — one
+        // desktop behind after a switch.
         let filters = Array(parts.dropFirst())
         if filters.isEmpty || filters == ["--all"] { return [] }
-        guard filters.allSatisfy({ known.contains($0) }) else { return nil }
+        guard filters.allSatisfy({ DaemonEvent.Kind(rawValue: $0) != nil }) else { return nil }
         return filters
     }
 

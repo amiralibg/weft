@@ -554,6 +554,10 @@ final class SetupModel: ObservableObject {
 
     func finish() {
         isRestarting = true
+        try? FileManager.default.createDirectory(
+            at: OnboardingWindowController.flagURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
         try? "onboarded".write(
             to: OnboardingWindowController.flagURL, atomically: true, encoding: .utf8
         )
@@ -2321,10 +2325,53 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     /// when weftd *says* something is missing — never because it was too busy
     /// starting to reply, which is the state WeftBar is in every single time
     /// it is relaunched right after a service restart.
+    ///
+    /// Nor is the first answer. This runs right as the engine comes up, and
+    /// at login TCC is still settling and the event tap is still being built:
+    /// the first `query permissions` can say "not ready" on a Mac where
+    /// everything is granted. Reopening Setup on that answer is what put an
+    /// onboarded user back in Setup after every restart — and finishing it
+    /// only relaunched into the same moment. So ask again for a while, and
+    /// reopen only for what is still missing once things have settled.
     static func shouldShow() async -> Bool {
         if !FileManager.default.fileExists(atPath: flagURL.path) { return true }
-        guard let p = await awaitDaemon() else { return false }
-        return !p.ready
+        let deadline = Date().addingTimeInterval(8)
+        var last: DaemonPermissions?
+        while true {
+            if let p = await awaitDaemon(timeout: 2) {
+                if p.ready { return false }
+                last = p
+            }
+            guard Date() < deadline else { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        guard let last else { return false }
+        // Every switch is on and only this process predates one of them:
+        // the cure is a restart, which needs no window — Setup has been
+        // through once already. At most once in a while, so a restart that
+        // does not cure it cannot become a relaunch loop; then Setup shows.
+        if last.accessibility, last.tapLive, last.mustRestart, takeAutoRestart() {
+            EngineHost.relaunch()
+            return false
+        }
+        return true
+    }
+
+    private static var autoRestartURL: URL {
+        flagURL.deletingLastPathComponent().appendingPathComponent(".auto-restarted")
+    }
+
+    /// True, and remembered, unless an automatic restart happened in the
+    /// last ten minutes.
+    private static func takeAutoRestart() -> Bool {
+        let fm = FileManager.default
+        if let at = (try? fm.attributesOfItem(atPath: autoRestartURL.path))?[.modificationDate] as? Date,
+           Date().timeIntervalSince(at) < 600
+        {
+            return false
+        }
+        try? "".write(to: autoRestartURL, atomically: true, encoding: .utf8)
+        return true
     }
 
     /// Poll the socket until the daemon answers, up to `timeout`. Returns nil
