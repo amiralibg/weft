@@ -62,6 +62,9 @@ ships them, and System Integrity Protection left exactly as it is.
   back to its tile, unless you drop it on another display, where it joins that
   display's desktop. An app that keeps moving its own window out of its tile
   is put back a few times and then left alone, instead of fought for ever.
+- **Scratchpads** — one key brings an app over whatever you are doing, on any
+  desktop or display, and the same key puts it away and gives focus back. See
+  [Scratchpads](#scratchpads).
 - **Undo and redo** (`⌥Z` / `⌥⇧Z`, or the menu) — take back a move, a resize, a
   stack or a mouse drag, up to 50 steps on each desktop. Windows opened since
   stay beside their neighbour, and ones closed since are left out.
@@ -401,6 +404,8 @@ is `west`, `east`, `north` or `south`. A display is one of those, `next`,
 | `move display <display>` | Send the window to another display (`--follow` goes with it) |
 | `spread [--dry-run]` | Put 0.9.21's workspaces' windows, and every window a rule names, on their desktops |
 | `app toggle <bundle id>` | Open the app, go to its window, or hide it when it is in front |
+| `scratchpad <bundle id or name>` | Bring that app or scratchpad here, or put it away when it is in front |
+| `scratchpad assign <name>` | Put the focused window in a scratchpad; again to take it back out |
 | `mode <name>` | Enter a `[mode.<name>]` layer; `mode default` leaves it |
 | `exec <shell command>` | Run anything through `/bin/sh` |
 
@@ -416,6 +421,43 @@ its commands in order:
 "alt-shift-9" = "space move-window 9 --follow"
 "alt-d" = "exec open ~/Downloads"
 ```
+
+## Scratchpads
+
+A scratchpad is a window you want for a moment, wherever you are: notes, a
+terminal, a chat, music. Its key brings it to the desktop you are on, floating
+over the tiles; the same key puts it away and focus returns to where it was.
+
+For an app, one line is enough. It is opened if it is not running:
+
+```toml
+[keys]
+"alt-n" = "scratchpad com.apple.Notes"
+```
+
+For any window, put it in one by name, then bring it by that name:
+
+```toml
+"alt-shift-1" = "scratchpad assign 1"    # again takes it back into the tiling
+"alt-1" = "scratchpad 1"
+```
+
+A `[[scratchpad]]` block is for more: its size, or one window among many of the
+same app, known by its title.
+
+```toml
+[[scratchpad]]
+name = "term"
+title = "^scratch$"
+launch = "open -na Ghostty --args --title=scratch"
+width = 0.8                     # share of the screen, the first time it opens
+height = 0.6
+```
+
+Move or resize it and it comes back there, at the same place on any display.
+weft puts a scratchpad away by hiding its app, or by minimising the window when
+the app has others on screen, so it is never lost: the Dock brings it back with
+or without weft.
 
 ## Command line
 

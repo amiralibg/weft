@@ -159,7 +159,7 @@ public struct BarStateStatus: Codable, Sendable, Equatable {
 /// `query windows`: a WindowInfo plus weft's verdict on it. `floating` is nil
 /// for a window in a layout, and otherwise names why it is not — "manual"
 /// (the user floated it), "popup" (not a tileable window), "quirk" (refused
-/// its frame twice), "rule" (a `manage = false` rule matched).
+/// its frame twice), "scratchpad" (it belongs to one), "rule" (a `manage = false` rule matched).
 ///
 /// `spaces` is desktop ids, like everything else out here.
 public struct WindowStatus: Codable, Sendable, Equatable {

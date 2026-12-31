@@ -55,6 +55,8 @@ public enum Command: Sendable, Equatable {
     // App launcher/focus/hide (M6): not running → open; running, not
     // frontmost → focus it (space switch + raise); frontmost → hide.
     case appToggle(String)
+    /// A window kept at hand (Scratchpad.swift).
+    case scratchpad(ScratchpadCommand)
     /// Run a shell command. The payload is the rest of the line, verbatim —
     /// weft does not tokenise it, because `/bin/sh -c` is the point: a config
     /// migrated from skhd is full of lines that are not window-manager verbs.
@@ -71,6 +73,14 @@ public enum Command: Sendable, Equatable {
     case setFocus(WindowID)
     // Read-only (M1 query path, kept in the grammar so keybinds can use it).
     case query(QueryKind)
+}
+
+public enum ScratchpadCommand: Sendable, Equatable {
+    /// Bring it here, or put it away when it is in front. A declared name, a
+    /// bundle id, or a name a window was assigned to.
+    case toggle(String)
+    /// Make the focused window this scratchpad; again to take it back out.
+    case assign(String)
 }
 
 public enum StackCommand: Sendable, Equatable {
@@ -344,6 +354,13 @@ extension Command {
                 throw CommandParseError.badArgs(input)
             }
             return .appToggle(parts[2...].joined(separator: " "))
+        case "scratchpad":
+            switch parts.count {
+            case 2 where parts[1] != "assign" && parts[1] != "toggle": return .scratchpad(.toggle(parts[1]))
+            case 3 where parts[1] == "toggle": return .scratchpad(.toggle(parts[2]))
+            case 3 where parts[1] == "assign": return .scratchpad(.assign(parts[2]))
+            default: throw CommandParseError.badArgs(input)
+            }
         case "stack":
             guard parts.count >= 2 else { throw CommandParseError.badArgs(input) }
             switch parts[1] {

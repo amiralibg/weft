@@ -1385,6 +1385,8 @@ final class Daemon: @unchecked Sendable {
         // Windows kept out of every layout this sweep until AX says what they
         // are (see the hold in the membership loop).
         var held: Set<WindowID> = []
+        // Scratchpads whose window a press was waiting for.
+        var padsArrived: [String] = []
         // For telling a borderless-fullscreen game or player from a window,
         // and for numbering the displays west to east.
         let screenFrames = SpaceControl.displayLayout()
@@ -1537,6 +1539,15 @@ final class Daemon: @unchecked Sendable {
                     fileLoose(w)
                     continue
                 }
+                // A scratchpad's window: never tiled, moved by no rule, and
+                // while put away a member of no desktop, or going there would
+                // focus it and bring it back.
+                if let name = self.padName(of: w.id) {
+                    unmanagedNow.insert(w.id)
+                    if w.onScreen == true { self.pads[name]?.away = false }
+                    if self.pads[name]?.away == false { fileLoose(w) }
+                    continue
+                }
                 // A window coming out of native fullscreen is still whatever
                 // it was when it went in, whatever its frame says this sweep:
                 // the exit animation runs at fullscreen size, and the memo
@@ -1579,6 +1590,15 @@ final class Daemon: @unchecked Sendable {
                     continue
                 }
                 let bundle = bundles[w.pid] ?? nil
+                if !laidOut.contains(w.id),
+                   let claim = self.claimForPad(w, bundle: bundle, declared: cfg.scratchpads)
+                {
+                    self.pads[claim.name] = Pad(wid: w.id, pid: w.pid)
+                    unmanagedNow.insert(w.id)
+                    fileLoose(w)
+                    if claim.wanted { padsArrived.append(claim.name) }
+                    continue
+                }
                 if let b = bundle, Daemon.autoFloatBundles.contains(b) {
                     unmanagedNow.insert(w.id)
                     fileLoose(w)
@@ -1891,6 +1911,7 @@ final class Daemon: @unchecked Sendable {
                 wid: m.wid, app: m.app, targetWsID: m.targetWsID, label: m.label
             ) || moved
         }
+        for name in padsArrived { _ = summonPad(name) }
         if moved {
             pendingRuleResync?.cancel()
             let work = DispatchWorkItem { [weak self] in self?.syncFromSnapshot() }
@@ -2003,6 +2024,11 @@ final class Daemon: @unchecked Sendable {
             self.unmanaged.remove(wid)
             self.negativeVerdict.removeValue(forKey: wid)
             self.recheckedNegatives.remove(wid)
+        }
+        // Minimising comes through here too, and a scratchpad's window may be
+        // in the Dock because weft put it there: only a window that is gone.
+        if WorldReader.frame(of: wid) == nil {
+            core.sync { if let name = self.padName(of: wid) { self.pads.removeValue(forKey: name) } }
         }
         // An app that keeps a closed window to show again gives it a new AX
         // element when it does; the old one is dead.
@@ -2917,7 +2943,7 @@ final class Daemon: @unchecked Sendable {
         // back. The question `float toggle` asks is "is this window in a
         // layout right now", not "did the user put it here".
         let isFloating = core.sync {
-            self.manualFloat.contains(wid) || self.floatedByVerdict(wid)
+            self.manualFloat.contains(wid) || self.padName(of: wid) != nil || self.floatedByVerdict(wid)
         }
         switch mode {
         case .on where isFloating:
@@ -2946,6 +2972,7 @@ final class Daemon: @unchecked Sendable {
                 if let live { self.floatFrames[wid] = live }
                 self.manualFloat.remove(wid)
                 self.unmanaged.remove(wid)
+                if let name = self.padName(of: wid) { self.pads.removeValue(forKey: name) }
                 // The user has overruled the heuristic for this window. Say so
                 // in the state the next sweep reads, or the sweep re-applies
                 // the same verdict and the window floats straight back out —
@@ -3202,6 +3229,12 @@ final class Daemon: @unchecked Sendable {
         if case .appToggle(let bundleID) = command {
             return handleAppToggle(bundleID)
         }
+        if case .scratchpad(let sub) = command {
+            switch sub {
+            case .toggle(let name): return togglePad(name)
+            case .assign(let name): return assignPad(name)
+            }
+        }
         if case .exec(let shell) = command {
             // The state the command runs against is the state it was bound to
             // react to, so a bind can be `exec notify-send "$WEFT_SPACE_LABEL"`
@@ -3336,6 +3369,275 @@ final class Daemon: @unchecked Sendable {
         let outcome = reduceOnCore(.resize(dir, amount), run: run)
         guard !outcome.frames.isEmpty else { return }
         applyFramesCoalesced(outcome.frames)
+    }
+
+    // MARK: - Scratchpads
+
+    /// The window a scratchpad holds.
+    private struct Pad: Codable {
+        var wid: WindowID
+        var pid: Int32
+        /// Put away by weft: its app hidden, or itself in the Dock.
+        var away = false
+    }
+
+    /// Core-owned, like `spaces`, with everything below it.
+    private var pads: [String: Pad] = [:]
+    /// Where each was when last put away.
+    private var padPlaces: [String: ScratchpadPlace] = [:]
+    /// What had focus when each was brought, to give it back to.
+    private var padReturn: [String: WindowID] = [:]
+    /// The scratchpad whose window has been launched and not seen yet.
+    private var padWanted: (name: String, until: Double)?
+    private static let padLaunchPatience = 30.0
+
+    /// On core.
+    private func padName(of wid: WindowID) -> String? {
+        pads.first { $0.value.wid == wid }?.key
+    }
+
+    /// Whether a window new to every layout is a scratchpad's: the one just
+    /// launched, or one a declaration names by title. On core, in the sweep.
+    private func claimForPad(
+        _ w: WindowInfo, bundle: String?, declared: [ScratchpadDecl]
+    ) -> (name: String, wanted: Bool)? {
+        if let wanted = padWanted {
+            if ProcessInfo.processInfo.systemUptime > wanted.until {
+                padWanted = nil
+            } else if ScratchpadDecl.named(wanted.name, in: declared).matches(app: w.app, bundleID: bundle, title: w.title) {
+                padWanted = nil
+                return (wanted.name, true)
+            }
+        }
+        return declared.first {
+            $0.claimsNewWindows && pads[$0.name] == nil && $0.matches(app: w.app, bundleID: bundle, title: w.title)
+        }.map { ($0.name, false) }
+    }
+
+    /// The scratchpad's window, while it exists.
+    private func livePad(_ name: String) -> Pad? {
+        guard let pad = core.sync(execute: { self.pads[name] }) else { return nil }
+        if WorldReader.frame(of: pad.wid) != nil, NSRunningApplication(processIdentifier: pad.pid) != nil { return pad }
+        core.sync { _ = self.pads.removeValue(forKey: name) }
+        return nil
+    }
+
+    private func togglePad(_ name: String) -> IPCResponse {
+        let sp = refreshCurrentDesktops()
+        guard let sid = sp.currentSpace, sp.active[sid] != nil else {
+            return pausedError(sp, focusedDisplayUUID(sp) ?? "")
+        }
+        let decl = ScratchpadDecl.named(name, in: currentConfig().scratchpads)
+        let focus = systemFocusLock.withLock { systemFocusLocked }
+        let onScreen = WorldReader.onScreenWindowIDs()
+        var pad = livePad(name)
+        var adopted = false
+        if pad == nil, let found = windowForPad(decl, focus: focus, onScreen: onScreen) {
+            adoptPad(name, found)
+            pad = found
+            adopted = true
+        }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let step = scratchpadStep(
+            exists: pad != nil, adopted: adopted,
+            here: pad.map { onScreen.contains($0.wid) && SpaceControl.spacesForWindow($0.wid).contains(sid) } ?? false,
+            focused: pad.map { $0.wid == focus && $0.pid == front } ?? false,
+            canLaunch: decl.canLaunch
+        )
+        switch step {
+        case .hide:
+            return putPadAway(name)
+        case .focus:
+            if let pad { focusAndWarp(window: pad.wid, pid: pad.pid) }
+            return IPCResponse(ok: true, output: "focused scratchpad \(name)")
+        case .summon:
+            return summonPad(name)
+        case .launch:
+            return launchPad(decl)
+        case .nothing:
+            return IPCResponse(
+                ok: false,
+                error: "scratchpad \(name) has no window. Focus one and run `scratchpad assign \(name)`"
+            )
+        }
+    }
+
+    /// An open window that can be this scratchpad: the focused one, else one
+    /// on screen, else any.
+    private func windowForPad(_ decl: ScratchpadDecl, focus: WindowID?, onScreen: Set<WindowID>) -> Pad? {
+        guard decl.match != Rule() else { return nil }
+        let (taken, panels) = core.sync {
+            (Set(self.pads.values.map(\.wid)), Set(self.standardWindow.filter { !$0.value }.map(\.key)))
+        }
+        let rank = { (wid: WindowID) in wid == focus ? 0 : onScreen.contains(wid) ? 1 : 2 }
+        return WorldReader.snapshot().windows
+            .filter {
+                !taken.contains($0.id) && !panels.contains($0.id)
+                    && decl.matches(app: $0.app, bundleID: bundleID(for: $0.pid), title: $0.title)
+            }
+            .min { rank($0.id) == rank($1.id) ? $0.id < $1.id : rank($0.id) < rank($1.id) }
+            .map { Pad(wid: $0.id, pid: $0.pid) }
+    }
+
+    /// Make a window the scratchpad's: out of its layout, whose other windows
+    /// take its room.
+    private func adoptPad(_ name: String, _ pad: Pad) {
+        let home: SpaceID? = core.sync {
+            self.pads[name] = pad
+            self.manualFloat.remove(pad.wid)
+            self.unmanaged.insert(pad.wid)
+            guard let id = self.spaces.workspace(holding: pad.wid), let sid = self.spaces.desktop(of: id) else { return nil }
+            if case .tiling(let tree)? = self.spaces.workspaces[id]?.layout, tree.windows.contains(pad.wid) {
+                self.noteEdit(on: sid, from: tree, to: tree.removing(pad.wid))
+            }
+            self.spaces.file(pad.wid, in: id, laidOut: false)
+            return sid
+        }
+        if let home, readSpaces().visibleSpaces.contains(home) { applySpaceLayout(home) }
+    }
+
+    private func launchPad(_ decl: ScratchpadDecl) -> IPCResponse {
+        core.sync { self.padWanted = (decl.name, ProcessInfo.processInfo.systemUptime + Self.padLaunchPatience) }
+        if let launch = decl.launch {
+            guard Exec.run(launch, env: currentStateSummary().environment) else {
+                return IPCResponse(ok: false, error: "exec refused: \(Exec.maxConcurrent) commands are already running")
+            }
+        } else if let id = decl.match.bundleID {
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
+                core.sync { self.padWanted = nil }
+                return IPCResponse(ok: false, error: "no application with bundle id \(id)")
+            }
+            // Also how a running app with no window is asked for one.
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+        }
+        return IPCResponse(ok: true, output: "opening scratchpad \(decl.name)")
+    }
+
+    /// Bring a scratchpad's window to the desktop in use: moved and sized
+    /// while still out of sight, then shown and focused.
+    private func summonPad(_ name: String) -> IPCResponse {
+        let sp = readSpaces()
+        guard let pad = livePad(name), let sid = sp.currentSpace, let id = sp.active[sid] else {
+            return IPCResponse(ok: false, error: "scratchpad \(name) has nowhere to show")
+        }
+        let (wid, pid) = (pad.wid, pad.pid)
+        if let before = systemFocusLock.withLock({ systemFocusLocked }), before != wid {
+            core.sync { self.padReturn[name] = before }
+        }
+        let decl = ScratchpadDecl.named(name, in: currentConfig().scratchpads)
+        let remembered: ScratchpadPlace? = core.sync {
+            self.pads[name]?.away = false
+            self.unmanaged.insert(wid)
+            self.pids[wid] = pid
+            return self.padPlaces[name]
+        }
+        if SpaceControl.spacesForWindow(wid) != [sid] {
+            visibility.lock()
+            let failure = moveWindows([wid], to: sid)
+            visibility.unlock()
+            if let failure { return failure }
+        } else {
+            updateSpaces { $0.file(wid, in: id, laidOut: false) }
+        }
+        let area = usableScreen(for: sid)
+        let target = (remembered ?? ScratchpadPlace(width: decl.width, height: decl.height)).frame(in: area)
+        applier.placeSynchronously(wid, pid: pid, at: target)
+        let wasMinimized = applier.isMinimized(wid, pid: pid)
+        if wasMinimized { applier.setMinimized(wid, pid: pid, false) }
+        if let app = NSRunningApplication(processIdentifier: pid), app.isHidden { app.unhide() }
+        // A window that will not take the size keeps its own, in the middle;
+        // and one coming out of the Dock may come back where it went in.
+        var settled = target
+        if let got = applier.appFrame(wid, pid: pid) {
+            if remembered == nil, abs(got.width - target.width) > 8 || abs(got.height - target.height) > 8 {
+                settled = ScratchpadPlace(width: got.width / area.width, height: got.height / area.height).frame(in: area)
+            }
+            if abs(got.x - settled.x) > 2 || abs(got.y - settled.y) > 2 {
+                applier.placeSynchronously(wid, pid: pid, at: settled)
+            }
+        }
+        focusAndWarp(window: wid, pid: pid, target: settled)
+        bus.emit(stateChangedEvent())
+        scheduleLayoutSave()
+        // An app that keeps a window it has closed: nothing appears, and the
+        // app has to be asked for a new one.
+        if decl.canLaunch {
+            syncQueue.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, let still = self.core.sync(execute: { self.pads[name] }), still.wid == wid, !still.away,
+                      !WorldReader.onScreenWindowIDs().contains(wid),
+                      self.readSpaces().currentSpace == sid
+                else { return }
+                fputs("weftd: scratchpad \(name): window \(wid) did not show — opening another\n", stderr)
+                self.core.sync { _ = self.pads.removeValue(forKey: name) }
+                _ = self.launchPad(decl)
+            }
+        }
+        return IPCResponse(ok: true, output: "showing scratchpad \(name)")
+    }
+
+    /// Put a scratchpad's window away by macOS's own means, so that nothing
+    /// weft does can lose it: hide its app when that is its only window, or
+    /// minimise it when hiding would take other windows along. (A private
+    /// desktop refuses other apps' windows: spikes/RESULTS.md, S14.)
+    private func putPadAway(_ name: String) -> IPCResponse {
+        guard let pad = livePad(name) else { return IPCResponse(ok: false, error: "scratchpad \(name) has no window") }
+        let sp = readSpaces()
+        let onScreen = WorldReader.onScreenWindowIDs()
+        if let frame = WorldReader.frame(of: pad.wid),
+           let display = displayUUID(containing: CGPoint(x: frame.x + frame.width / 2, y: frame.y + frame.height / 2)),
+           let place = ScratchpadPlace(of: frame, in: usableScreen(onDisplay: display))
+        {
+            core.sync { self.padPlaces[name] = place }
+        }
+        let panels = core.sync { Set(self.standardWindow.filter { !$0.value }.map(\.key)) }
+        let showing = Set(sp.visibleSpaces)
+        let hasOthers = WorldReader.snapshot().windows.contains { w in
+            w.pid == pad.pid && w.id != pad.wid && !panels.contains(w.id)
+                && (w.onScreen == true || Set(w.spaces).isDisjoint(with: showing))
+        }
+        let back = core.sync { self.padReturn.removeValue(forKey: name) }
+        core.sync { self.pads[name]?.away = true }
+        updateSpaces { $0.removeWindow(pad.wid) }
+        let next = back.flatMap { $0 != pad.wid && onScreen.contains($0) ? $0 : nil }
+            ?? sp.currentSpace.flatMap { sp.layout(on: $0)?.focus }.flatMap { onScreen.contains($0) ? $0 : nil }
+        let hide: @Sendable () -> Void = { [applier] in
+            if hasOthers {
+                applier.setMinimized(pad.wid, pid: pad.pid, true)
+            } else {
+                _ = NSRunningApplication(processIdentifier: pad.pid)?.hide()
+            }
+        }
+        if let next, let pid = pid(of: next) {
+            // Focus first: left to itself, macOS gives it to the next app in
+            // its own order, which may be on another display.
+            noteFocusedWindow(next)
+            applier.focusWindow(next, pid: pid)
+            DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.03, execute: hide)
+        } else {
+            hide()
+            focusNothing()
+        }
+        bus.emit(stateChangedEvent())
+        scheduleLayoutSave()
+        return IPCResponse(ok: true, output: "put scratchpad \(name) away")
+    }
+
+    private func assignPad(_ name: String) -> IPCResponse {
+        guard let wid = activeWindowID(), let pid = pid(of: wid) else {
+            return IPCResponse(ok: false, error: "no focused window to put in scratchpad \(name)")
+        }
+        let holds = core.sync { self.padName(of: wid) }
+        if holds == name {
+            let tiled = handleFloat(.off)
+            return tiled.ok ? IPCResponse(ok: true, output: "took window \(wid) out of scratchpad \(name)") : tiled
+        }
+        if let other = livePad(name) {
+            let app = NSRunningApplication(processIdentifier: other.pid)?.localizedName ?? "another window"
+            return IPCResponse(ok: false, error: "scratchpad \(name) already holds \(app)")
+        }
+        if let holds { core.sync { _ = self.pads.removeValue(forKey: holds) } }
+        adoptPad(name, Pad(wid: wid, pid: pid))
+        return summonPad(name)
     }
 
     // MARK: - Undo and redo
@@ -4492,6 +4794,10 @@ final class Daemon: @unchecked Sendable {
         var boot: Int
         var desktops: [String: SavedDesktop]
         var floating: [WindowID]?
+        /// Which window each scratchpad holds. This boot only, like `floating`.
+        var scratchpads: [String: Pad]?
+        /// Where each was left on screen. Good for any boot.
+        var scratchpadPlaces: [String: ScratchpadPlace]?
     }
 
     static func layoutsFile() -> URL {
@@ -4523,8 +4829,13 @@ final class Daemon: @unchecked Sendable {
     /// that sweep decides what is laid out, and a float it does not know about
     /// is tiled. Only from a file of this boot.
     private func restoreFloating() {
-        guard let saved = Self.loadLayouts(), saved.boot == Self.bootTime() else { return }
-        core.sync { self.manualFloat.formUnion(saved.floating ?? []) }
+        guard let saved = Self.loadLayouts() else { return }
+        core.sync { self.padPlaces = saved.scratchpadPlaces ?? [:] }
+        guard saved.boot == Self.bootTime() else { return }
+        core.sync {
+            self.manualFloat.formUnion(saved.floating ?? [])
+            self.pads = saved.scratchpads ?? [:]
+        }
     }
 
     /// Put each desktop's saved layout back, in the first sweep, after the
@@ -4541,18 +4852,29 @@ final class Daemon: @unchecked Sendable {
 
     /// Everything `layouts.json` records, taken together so the file never
     /// pairs one moment's trees with another's floats.
-    private func layoutsSnapshot() -> (SpaceState, floating: Set<WindowID>) {
-        let taken = { (self.spaces, self.manualFloat) }
+    private func layoutsSnapshot() -> LayoutsSnapshot {
+        let taken = {
+            LayoutsSnapshot(spaces: self.spaces, floating: self.manualFloat, pads: self.pads, places: self.padPlaces)
+        }
         return isOnCore() ? taken() : core.sync(execute: taken)
     }
 
-    private func writeLayouts(_ snapshot: (SpaceState, floating: Set<WindowID>)) {
-        let sp = snapshot.0
+    private struct LayoutsSnapshot {
+        var spaces: SpaceState
+        var floating: Set<WindowID>
+        var pads: [String: Pad]
+        var places: [String: ScratchpadPlace]
+    }
+
+    private func writeLayouts(_ snapshot: LayoutsSnapshot) {
+        let sp = snapshot.spaces
         guard !sp.wsOrder.isEmpty else { return }
         let saved = SavedLayouts(
             boot: Self.bootTime(),
             desktops: Dictionary(uniqueKeysWithValues: sp.persistedLayouts().map { ($0.key.description, $0.value) }),
-            floating: snapshot.floating.sorted()
+            floating: snapshot.floating.sorted(),
+            scratchpads: snapshot.pads.isEmpty ? nil : snapshot.pads,
+            scratchpadPlaces: snapshot.places.isEmpty ? nil : snapshot.places
         )
         let url = Daemon.layoutsFile()
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -4807,7 +5129,8 @@ final class Daemon: @unchecked Sendable {
             let reasons = core.sync { () -> [WindowID: String] in
                 var out: [WindowID: String] = [:]
                 for w in world.windows {
-                    if self.manualFloat.contains(w.id) { out[w.id] = "manual" }
+                    if self.padName(of: w.id) != nil { out[w.id] = "scratchpad" }
+                    else if self.manualFloat.contains(w.id) { out[w.id] = "manual" }
                     else if self.standardWindow[w.id] == false { out[w.id] = "popup" }
                     else if (self.strikes[w.id] ?? 0) >= 2 { out[w.id] = "quirk" }
                     else if self.unmanaged.contains(w.id) { out[w.id] = "rule" }

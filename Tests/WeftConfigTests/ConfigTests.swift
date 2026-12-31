@@ -706,3 +706,38 @@ private func exampleText() throws -> String {
     #expect(try Command.parse("refresh reset") == .refresh(reset: true))
     #expect(throws: (any Error).self) { try Command.parse("refresh everything") }
 }
+
+@Test func scratchpadsLoadWithTheirDefaults() throws {
+    let cfg = try loadConfig("""
+    [[scratchpad]]
+    name = "term"
+    title = "^scratch$"
+    launch = "open -na Ghostty --args --title=scratch"
+    width = 0.8
+
+    [[scratchpad]]
+    name = "notes"
+    bundle-id = "com.apple.Notes"
+
+    [keys]
+    "alt-t" = "scratchpad term"
+    """)
+    #expect(cfg.scratchpads.map(\.name) == ["term", "notes"])
+    #expect(cfg.scratchpads[0].width == 0.8 && cfg.scratchpads[0].height == ScratchpadDecl.defaultHeight)
+    #expect(cfg.scratchpads[1].match.bundleID == "com.apple.Notes")
+}
+
+@Test func aScratchpadThatCannotWorkIsRefusedWithItsLine() {
+    for bad in [
+        "[[scratchpad]]\ntitle = \"x\"\n",
+        "[[scratchpad]]\nname = \"a b\"\n",
+        "[[scratchpad]]\nname = \"assign\"\n",
+        "[[scratchpad]]\nname = \"a\"\nwidth = 3\n",
+        "[[scratchpad]]\nname = \"a\"\napp = \"(\"\n",
+        "[[scratchpad]]\nname = \"a\"\nsize = 1\n",
+        "[[scratchpad]]\nname = \"a\"\nlaunch = \"open x\"\n",
+        "[[scratchpad]]\nname = \"a\"\n[[scratchpad]]\nname = \"a\"\n",
+    ] {
+        #expect(throws: ConfigError.self, "\(bad)") { try loadConfig(bad) }
+    }
+}

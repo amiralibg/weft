@@ -573,6 +573,10 @@ private struct ParamControl: View {
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.body, design: .monospaced))
                 .frame(maxWidth: 400)
+        case .scratchpad:
+            TextField("a name, like notes", text: $value)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 200)
         case .raw:
             TextField("a weft command", text: $value)
                 .textFieldStyle(.roundedBorder)

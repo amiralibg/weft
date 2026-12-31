@@ -55,6 +55,8 @@ public enum ActionParam: Equatable, Sendable {
     case url
     case path
     case shell
+    /// A scratchpad's name: one word.
+    case scratchpad
     case raw
 
     public var initial: String {
@@ -67,6 +69,7 @@ public enum ActionParam: Equatable, Sendable {
         case .layout: return "toggle"
         case .splitAxis: return "vertical"
         case .follow: return "follow"
+        case .scratchpad: return "1"
         case .app, .mode, .url, .path, .shell, .raw: return ""
         }
     }
@@ -90,6 +93,7 @@ public enum ActionParam: Equatable, Sendable {
         case .amount: return Double(value) != nil
         case .display: return ActionWords.displays.keys.contains(value) || Int(value).map { $0 >= 1 } == true
         case .workspace: return value != "recent" && !value.contains(" ")
+        case .scratchpad: return !value.contains(" ") && value != "assign" && value != "toggle"
         default: return true
         }
     }
@@ -338,6 +342,34 @@ public enum ActionCatalog {
         one("app", .apps, "app.badge", "Open an app",
             "Opens it, goes to its window, or hides it when it's in front.", prefix: "app toggle", .app) {
             "open \(ActionWords.appName($0))"
+        },
+        ShortcutAction(
+            id: "scratchpad.app", category: .apps, symbol: "rectangle.inset.filled.on.rectangle",
+            title: "Bring an app over anything",
+            detail: "It floats over the workspace you're on; the same key puts it away.", params: [.app],
+            command: { "scratchpad \($0[0])" },
+            read: { command in
+                let w = command.split(separator: " ").map(String.init)
+                guard w.count == 2, w[0] == "scratchpad", w[1].contains(".") else { return nil }
+                return [w[1]]
+            },
+            phrase: { "bring \(ActionWords.appName($0[0])) over anything, or put it away" }
+        ),
+        ShortcutAction(
+            id: "scratchpad.named", category: .apps, symbol: "tray.and.arrow.up",
+            title: "Bring a scratchpad", detail: "The window you put in it, over whatever you're doing.",
+            params: [.scratchpad],
+            command: { "scratchpad \($0[0])" },
+            read: { command in
+                let w = command.split(separator: " ").map(String.init)
+                guard w.count == 2, w[0] == "scratchpad", !w[1].contains("."), w[1] != "assign", w[1] != "toggle" else { return nil }
+                return [w[1]]
+            },
+            phrase: { "bring scratchpad “\($0[0])”, or put it away" }
+        ),
+        one("scratchpad.assign", .apps, "tray.and.arrow.down", "Put the window in a scratchpad",
+            "Then its key brings it anywhere. Again takes it back out.", prefix: "scratchpad assign", .scratchpad) {
+            "put the window in scratchpad “\($0)”"
         },
         ShortcutAction(
             id: "web", category: .apps, symbol: "safari", title: "Open a website",

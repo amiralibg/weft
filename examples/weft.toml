@@ -152,6 +152,13 @@ reserve = 0
 "alt-z" = "undo"
 "alt-shift-z" = "redo"
 
+# Scratchpads: one key brings an app over whatever you are doing, on any
+# desktop, and puts it away again. Opens it if it is not running.
+# "alt-ctrl-n" = "scratchpad com.apple.Notes"
+# Any window can be one: put it in by name, then bring it by that name.
+# "alt-ctrl-shift-1" = "scratchpad assign 1"
+# "alt-ctrl-1" = "scratchpad 1"
+
 # Put every window back in its tile, after something knocked the layout out of
 # shape. `refresh reset` also evens out every split and leaves zoom-fullscreen.
 "alt-shift-0" = "refresh"

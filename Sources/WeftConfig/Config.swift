@@ -313,6 +313,7 @@ public struct ValidatedConfig: Sendable, Equatable {
     public var general: GeneralConfig
     public var spaces: [SpaceDecl]
     public var rules: [Rule]
+    public var scratchpads: [ScratchpadDecl]
     public var keymap: Keymap
     public var integrations: IntegrationsConfig
     /// Settings this build no longer honours. Loaded anyway; reported by
@@ -323,6 +324,7 @@ public struct ValidatedConfig: Sendable, Equatable {
         general: GeneralConfig,
         spaces: [SpaceDecl],
         rules: [Rule],
+        scratchpads: [ScratchpadDecl] = [],
         keymap: Keymap,
         integrations: IntegrationsConfig = IntegrationsConfig(),
         warnings: [ConfigWarning] = []
@@ -330,6 +332,7 @@ public struct ValidatedConfig: Sendable, Equatable {
         self.general = general
         self.spaces = spaces
         self.rules = rules
+        self.scratchpads = scratchpads
         self.keymap = keymap
         self.integrations = integrations
         self.warnings = warnings
@@ -416,7 +419,7 @@ public func loadConfig(_ input: String) throws -> ValidatedConfig {
         }
         throw ConfigError(line: doc.lines[name] ?? 0, message: "unknown section [\(name)]")
     }
-    for name in doc.arrays.keys where name != "space" && name != "rule" {
+    for name in doc.arrays.keys where name != "space" && name != "rule" && name != "scratchpad" {
         throw ConfigError(line: doc.lines["\(name)#0"] ?? 0, message: "unknown [[\(name)]]")
     }
 
@@ -623,6 +626,53 @@ public func loadConfig(_ input: String) throws -> ValidatedConfig {
             throw ConfigError(line: at(k), message: "unknown rule key '\(k)'")
         }
         rules.append(rule)
+    }
+
+    // [[scratchpad]]
+    var scratchpads: [ScratchpadDecl] = []
+    for (i, elem) in (doc.arrays["scratchpad"] ?? []).enumerated() {
+        func fail(_ key: String?, _ message: String) -> ConfigError {
+            let path = key.map { "scratchpad#\(i).\($0)" } ?? "scratchpad#\(i)"
+            return ConfigError(line: doc.lines[path] ?? 0, message: "[[scratchpad]] \(message)")
+        }
+        func str(_ k: String) throws -> String? {
+            guard let v = elem[k] else { return nil }
+            guard case .string(let s) = v, !s.isEmpty else { throw fail(k, "\(k): expected a string") }
+            return s
+        }
+        func share(_ k: String, _ usual: Double) throws -> Double {
+            let n: Double
+            switch elem[k] {
+            case nil: return usual
+            case .int(let v)?: n = Double(v)
+            case .float(let v)?: n = v
+            default: throw fail(k, "\(k): expected a share of the screen, 0.1 to 1")
+            }
+            guard n >= 0.1, n <= 1 else { throw fail(k, "\(k): expected a share of the screen, 0.1 to 1") }
+            return n
+        }
+        guard let name = try str("name") else { throw fail(nil, "needs a name") }
+        guard !name.contains(where: \.isWhitespace), name != "assign", name != "toggle" else {
+            throw fail("name", "name '\(name)': one word, and not assign or toggle")
+        }
+        guard !scratchpads.contains(where: { $0.name == name }) else {
+            throw fail("name", "'\(name)' is declared twice")
+        }
+        let match = Rule(bundleID: try str("bundle-id"), app: try str("app"), title: try str("title"))
+        for (key, pattern) in [("app", match.app), ("title", match.title)] {
+            if let pattern, (try? NSRegularExpression(pattern: pattern)) == nil { throw fail(key, "bad regex: \(pattern)") }
+        }
+        let known: Set = ["name", "bundle-id", "app", "title", "launch", "width", "height"]
+        for k in elem.keys.sorted() where !known.contains(k) { throw fail(k, "unknown key '\(k)'") }
+        let launch = try str("launch")
+        // Without one, weft could not tell which window the command opened.
+        guard launch == nil || match != Rule() else {
+            throw fail("launch", "'\(name)': launch needs a title, app or bundle-id to know its window by")
+        }
+        scratchpads.append(ScratchpadDecl(
+            name: name, match: match, launch: launch,
+            width: try share("width", ScratchpadDecl.defaultWidth), height: try share("height", ScratchpadDecl.defaultHeight)
+        ))
     }
 
     // [keys] + [mode.*] — values use the shared command grammar (§7), so
@@ -854,7 +904,7 @@ public func loadConfig(_ input: String) throws -> ValidatedConfig {
     }
 
     return ValidatedConfig(
-        general: general, spaces: spaces, rules: rules, keymap: keymap,
+        general: general, spaces: spaces, rules: rules, scratchpads: scratchpads, keymap: keymap,
         integrations: integrations, warnings: warnings.sorted { $0.line < $1.line }
     )
 }

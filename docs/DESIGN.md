@@ -2440,3 +2440,32 @@ step, and so is a resize key held or pressed again within a second.
 **Not covered.** Sending a window to another desktop or display: that is
 macOS's membership, not weft's layout. Floating a window is noted, so tiling it
 again and pressing undo returns it to the slot it left.
+
+## 36. Scratchpads — 2026-12-31
+
+`scratchpad <name>` brings one window to the desktop in use, floating, and puts
+it away when it is already in front (`Scratchpad.swift`, `togglePad`).
+
+**Away is macOS's own away.** Parking off screen is what the scroll strip did
+and why it went (§19), and a private desktop refuses other apps' windows (S14).
+So the app is hidden when the scratchpad is its only window, and the window is
+minimised when hiding would take others along. weft can quit or crash in any
+state and the Dock still has the window.
+
+**Which window.** A bundle id is a scratchpad with nothing declared. Its window
+is chosen when the key is pressed, never before: claiming by app as windows
+open would take the first terminal opened for work. Only a declaration with a
+`title` claims a window as it opens. Otherwise `scratchpad assign`.
+
+**Order.** Bringing moves and sizes the window while it is still hidden, then
+shows and focuses it. Putting away focuses the window underneath first, then
+hides: the other way round macOS picks the next app itself, sometimes on the
+other display. While away the window is a member of no desktop, or switching to
+the one it was on would focus it and bring it back.
+
+**A window that comes back empty.** Some apps keep a window they have closed. If
+nothing is on screen 0.6 s after bringing it, weft lets it go and opens the app
+again.
+
+Its place is kept as shares of the usable area, so it survives a change of
+display, and is saved in `layouts.json` with the window it holds.

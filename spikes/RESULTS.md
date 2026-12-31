@@ -710,3 +710,10 @@ connection, about another process's window. Delivered on the main run loop.
 `orderOut` and a kept `close` send 816 only; the window keeps its desktop and
 leaves the public window list. A swipe or Mission Control sends 815 and then
 816 for the windows of every desktop.
+
+## S14 — Another app's window on a private space (2026-12-31, macOS 27.0.1, SIP on)
+
+`SLSSpaceCreate` from an ordinary connection returns a space (type 3). A bridged
+move of another app's window to it is submitted and does nothing: 250 ms later
+the window still reads back on its desktop and is on screen. So a private space
+cannot hide a window; hiding the app or minimising the window can.

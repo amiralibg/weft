@@ -148,8 +148,10 @@ sticky and floating, toggled show/hide. Spike S3 verified the sticky bit
 machinery exists; what is missing is the naming, the toggle and the config
 surface.
 
-- [ ] `scratchpad <name>` command and a `[[scratchpad]]` config block.
-- [ ] Settings editor support, so it is not terminal-only.
+- [x] `scratchpad <name>` command and a `[[scratchpad]]` config block
+      (2026-12-31, DESIGN §36).
+- [x] In the shortcut editor, for an app or a named scratchpad.
+- [ ] A Settings pane for `[[scratchpad]]` blocks (size, title, launch).
 
 ### 10. `weft-sa` — decide, rather than leave open
 

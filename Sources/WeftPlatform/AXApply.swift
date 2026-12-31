@@ -991,6 +991,34 @@ public final class AXApplier: @unchecked Sendable {
         return ok
     }
 
+    /// Minimise a window to the Dock, or bring it back out. Waits for the app.
+    @discardableResult
+    public func setMinimized(_ wid: WindowID, pid: Int32, _ minimized: Bool) -> Bool {
+        guard let el = resolveElement(for: wid, pid: pid) else { return false }
+        var ok = false
+        onQueue(for: pid) {
+            ok = AXUIElementSetAttributeValue(
+                el, kAXMinimizedAttribute as CFString, minimized ? kCFBooleanTrue : kCFBooleanFalse
+            ) == .success
+        }
+        return ok
+    }
+
+    /// A window's frame as its app has it. The WindowServer's lags a write
+    /// just made through Accessibility, and reads as the app refusing it.
+    public func appFrame(_ wid: WindowID, pid: Int32) -> Frame? {
+        guard let el = resolveElement(for: wid, pid: pid) else { return nil }
+        return onQueue(for: pid) { PublicPaths.axFrame(el) }
+    }
+
+    /// Whether a window is in the Dock.
+    public func isMinimized(_ wid: WindowID, pid: Int32) -> Bool {
+        guard let el = resolveElement(for: wid, pid: pid) else { return false }
+        var value: CFTypeRef?
+        onQueue(for: pid) { AXUIElementCopyAttributeValue(el, kAXMinimizedAttribute as CFString, &value) }
+        return (value as? NSNumber)?.boolValue == true
+    }
+
     /// Bring a window that is off every display back to a real frame.
     ///
     /// The nudge protocol (S4). An SLS move puts the window back where the
