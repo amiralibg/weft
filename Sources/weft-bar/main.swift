@@ -280,8 +280,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         state.refresh()
     }
 
+    /// What the status item shows now, so the same thing is not set again.
+    ///
+    /// This runs on every event and on the 5 s backstop, and assigning a title
+    /// or an image redraws the item once per display whether or not it
+    /// differs: with two displays that was most of what weft cost while idle.
+    private var shown = ""
+
     @objc func updateTitle() {
         guard let button = statusItem.button else { return }
+        let current = state.currentSpace
+        let next = "\(state.daemonUp != false)|\(current?.id ?? 0)|\(current?.label ?? "")|\(current?.layout ?? "")"
+            + "|\(current?.windows.count ?? -1)|\(state.mode)|\(flashText ?? "")|\(state.needsRestart)"
+            + "|\(state.focusedWindow ?? 0)|\(state.tiles.map { "\($0)" } ?? "")"
+        guard next != shown else { return }
+        shown = next
         guard state.daemonUp != false else {
             button.title = " —"
             button.image = NSImage(
