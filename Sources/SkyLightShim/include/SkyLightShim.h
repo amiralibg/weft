@@ -263,6 +263,20 @@ CGImageRef weft_window_capture(
 /// that are about to move taken out.
 CGImageRef weft_windows_composite(CGRect bounds, const CGWindowID *wids, int count);
 
+// MARK: - Notifications
+
+/// Hear a WindowServer event on this connection. Delivered by the main run
+/// loop. Event numbers and payloads: ServerEvents.swift, recorded by
+/// spikes/wsevents.swift on 27.0.1; the calls are the ones yabai uses (MIT).
+typedef void (*weft_notify_proc)(uint32_t type, void *data, size_t length, void *context, SLConnectionID cid);
+WEFT_PRIVATE_FN(, int32_t, SLSRegisterConnectionNotifyProc, WEFT_MISSING,
+    (SLConnectionID cid, weft_notify_proc proc, uint32_t event, void *context), (cid, proc, event, context))
+
+/// Name the windows whose own events (ordered in, ordered out) this
+/// connection wants. Replaces the previous list.
+WEFT_PRIVATE_FN(, int32_t, SLSRequestNotificationsForWindows, WEFT_MISSING,
+    (SLConnectionID cid, const SLWindowID *windows, int32_t count), (cid, windows, count))
+
 // Region helpers live in CoreGraphics, not SkyLight, and are in no public
 // header. Only RegionShim.h calls them; see there for why.
 WEFT_PRIVATE_FN(, int32_t, CGSNewRegionWithRectList, WEFT_MISSING,
@@ -274,3 +288,4 @@ WEFT_PRIVATE_FN(, int32_t, CGSReleaseRegion, WEFT_MISSING,
 #include "AXBridge.h"
 #include "BridgeShim.h"
 #include "DisplayLinkShim.h"
+#include "WindowListShim.h"

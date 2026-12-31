@@ -84,6 +84,8 @@ public enum PrivateAPI {
         "SLSNewWindow": "this self-test's probe window — window moves and transactions go unverified",
         "CGSNewRegionWithRectList": "this self-test's probe window — window moves and transactions go unverified",
         "_AXUIElementGetWindow": "fast window matching — matched by position and size instead",
+        "SLSRegisterConnectionNotifyProc": "hearing about windows from the WindowServer — each app is asked instead",
+        "SLSRequestNotificationsForWindows": "noticing at once a window its app closed but kept — noticed at the next focus change",
         "SLSSpaceGetType": "skipping native fullscreen desktops",
         "SLSCopyActiveMenuBarDisplayIdentifier": "knowing which display has focus — the main display is assumed",
         "SLSPerformAsynchronousBridgedWindowManagementOperation": "moving windows between desktops and the instant desktop switch",
@@ -131,6 +133,15 @@ public enum PrivateAPI {
     /// `canMoveWindows`, and not yet caught failing on another app's window.
     public static var canMoveOtherAppsWindows: Bool {
         canMoveWindows && otherWindowsLock.withLock { otherWindowsVerdict } != false
+    }
+
+    /// A move of another app's window has been seen to land this launch.
+    /// Anything that moves windows without checking — an animation, a drag —
+    /// asks this one: on macOS 27, where such a move is accepted and does
+    /// nothing, the first glide of every launch grew its window in the wrong
+    /// place for half a second and then jumped.
+    public static var otherAppsMovesProven: Bool {
+        canMoveWindows && otherWindowsLock.withLock { otherWindowsVerdict } == true
     }
 
     /// What `moveOtherAppsWindow` returns when the WindowServer move is off

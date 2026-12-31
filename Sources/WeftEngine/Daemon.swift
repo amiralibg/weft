@@ -40,6 +40,13 @@ final class Daemon: @unchecked Sendable {
     private let hub = SubscriberHub()
     private let bus = EventBus()
     private let observers = ObserverSet()
+    /// The WindowServer's own window events, and whether they have proved
+    /// themselves. The trust is touched only from `syncQueue`.
+    private let serverEvents = ServerEventSource()
+    private var serverTrust = ServerEventTrust()
+    /// Windows reported off screen, waiting out `orderedOutSettle`.
+    private var orderedOut: Set<WindowID> = []
+    private var pendingOrderedOut: DispatchWorkItem?
     /// The 0.9.21 park ledger, read once at startup to bring back anything an
     /// older weft left off screen. weft no longer parks; the ledger goes in
     /// the release after this one (NATIVE.md, "Persistence").
@@ -207,6 +214,11 @@ final class Daemon: @unchecked Sendable {
             syncQueue.async { [weak self] in self?.handleObserverEvent(event) }
         }
         observers.start()
+        let hears = serverEvents.start { [weak self] event in
+            guard let self else { return }
+            syncQueue.async { [weak self] in self?.handleServerEvent(event) }
+        }
+        if !hears { fputs("weftd: no window events from the WindowServer on this macOS — asking each app instead\n", stderr) }
         // Seed it, or the first check reads a difference against an empty
         // dictionary and spends a full sweep re-discovering the desktop the
         // startup sweep just finished with.
@@ -387,6 +399,7 @@ final class Daemon: @unchecked Sendable {
         // The layouts first: a restart in this boot puts every tree back from
         // them. Nothing is parked any more; the unpark is for a ledger an
         // older weft left that the startup pass could not finish.
+        serverEvents.stop()
         writeLayouts(layoutsSnapshot())
         parker.unparkAll()
         // A borders weft started goes with it: Quit Weft means no weft on
@@ -1262,6 +1275,7 @@ final class Daemon: @unchecked Sendable {
         let worldWids = Set(world.windows.map { $0.id })
         let screenLocked = SystemChecks.screenLocked()
         let worldPids = Set(world.windows.map { $0.pid })
+        let onScreenWids = Set(world.windows.lazy.filter { $0.onScreen != false }.map(\.id))
         // Bundle ids come from NSRunningApplication; resolve them before
         // taking the core queue so a slow lookup is not everyone's problem.
         var bundles: [Int32: String?] = [:]
@@ -1281,9 +1295,17 @@ final class Daemon: @unchecked Sendable {
                     }
                     .map { $0.key }
             )
+            let visible = Set(self.spaces.visibleSpaces)
             return (
-                world.windows.filter { self.standardWindow[$0.id] == nil || due.contains($0.id) },
-                Set(self.spaces.visibleSpaces),
+                world.windows.filter {
+                    guard self.standardWindow[$0.id] == nil || due.contains($0.id) else { return false }
+                    // Closed but kept: on a desktop that shows, not on screen.
+                    // Its app does not list it, so asking says nothing — and
+                    // it used to run out the "AX cannot see it" clock below
+                    // while hidden, so weft ignored it once shown again.
+                    return $0.onScreen != false || Set($0.spaces).isDisjoint(with: visible)
+                },
+                visible,
                 self.unbindableSince,
                 due,
                 Set(self.negativeVerdict.keys)
@@ -1436,7 +1458,7 @@ final class Daemon: @unchecked Sendable {
                 }
             }
             self.unbindableSince = self.unbindableSince.filter {
-                worldWids.contains($0.key) && self.standardWindow[$0.key] == nil
+                onScreenWids.contains($0.key) && self.standardWindow[$0.key] == nil
             }
             for (wid, first) in freshUnbindable where self.standardWindow[wid] == nil {
                 self.unbindableSince[wid] = first
@@ -1998,6 +2020,7 @@ final class Daemon: @unchecked Sendable {
             pids: Array(Set(pids.values)),
             windows: wids.compactMap { wid in pids[wid].map { (wid, $0) } }
         )
+        serverEvents.watch(Set(pids.keys))
     }
 
     // MARK: - Observer events (always on core)
@@ -2242,7 +2265,11 @@ final class Daemon: @unchecked Sendable {
     /// on purpose — they are the heal for a window or an app that took its
     /// time, which a fixed pair used to strand until the next event of
     /// any kind.
-    private static let creationLadderMs: [Int] = [16, 32, 64, 128, 256, 512, 1024, 2048]
+    ///
+    /// The first rung is as good as at once: a fast app's window can be bound
+    /// by the time it is announced, and one look too many costs far less than
+    /// a frame's wait for every window.
+    private static let creationLadderMs: [Int] = [1, 16, 32, 64, 128, 256, 512, 1024, 2048]
 
     private func awaitWindow(_ wid: WindowID) {
         if awaitedWindows[wid] == nil { awaitedWindows[wid] = .now() }
@@ -2281,10 +2308,10 @@ final class Daemon: @unchecked Sendable {
             // Out of rungs. Record what never settled so the trace says so,
             // and leave those windows to the ordinary sweeps.
             for (wid, t0) in awaitedWindows {
-                Trace.record("create.settle", ms: Self.ms(since: t0), detail: "\(wid) did not settle")
+                Trace.record("create.unsettled", ms: Self.ms(since: t0), detail: "\(wid)")
             }
             for (pid, t0) in awaitedApps {
-                Trace.record("create.settle", ms: Self.ms(since: t0), detail: "pid \(pid) did not settle")
+                Trace.record("create.unsettled", ms: Self.ms(since: t0), detail: "pid \(pid)")
             }
             awaitedWindows.removeAll()
             awaitedApps.removeAll()
@@ -2292,8 +2319,12 @@ final class Daemon: @unchecked Sendable {
         }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.syncFromSnapshot()
-            self.settleAwaited(rung: rung)
+            // Look before sweeping: most of what apps announce is never
+            // tiled (Newborn.swift), and a sweep cannot settle it.
+            if self.settleAwaited(rung: rung) {
+                self.syncFromSnapshot()
+                self.settleAwaited(rung: rung)
+            }
             if !self.awaitedWindows.isEmpty || !self.awaitedApps.isEmpty {
                 self.runLadder(rung: rung + 1, origin: origin)
             }
@@ -2307,23 +2338,33 @@ final class Daemon: @unchecked Sendable {
     /// Drop every awaited thing that has landed: a window in a layout with an
     /// AX element bound (so its frame write is real), a window judged
     /// unmanaged (a rule, a dialog, a panel — landed, just not tiled), or an
-    /// app holding one window that is.
-    private func settleAwaited(rung: Int) {
-        guard !awaitedWindows.isEmpty || !awaitedApps.isEmpty else { return }
+    /// app holding one window that is. So does anything that turns out to be
+    /// nothing weft tiles, or to have closed.
+    ///
+    /// True when something still waiting is a window a sweep would read.
+    @discardableResult
+    private func settleAwaited(rung: Int) -> Bool {
+        guard !awaitedWindows.isEmpty || !awaitedApps.isEmpty else { return false }
+        var wantsSweep = false
         let sp = readSpaces()
+        let readable = WorldReader.readableWindows(ownedBy: Set(awaitedApps.keys))
         let (unmanaged, windowsByApp) = core.sync {
             var byApp: [Int32: [WindowID]] = [:]
             for (wid, pid) in self.pids { byApp[pid, default: []].append(wid) }
             return (self.unmanaged, byApp)
         }
         for (pid, t0) in awaitedApps {
-            guard let own = windowsByApp[pid],
-                  let landable = own.first(where: { wid in
-                      applier.isBound(wid) && sp.workspaces.values.contains { ws in
-                          ws.layout.windows.contains(wid)
-                      }
-                  })
-            else { continue }
+            let landable = windowsByApp[pid]?.first { wid in
+                applier.isBound(wid) && sp.workspaces.values.contains { ws in
+                    ws.layout.windows.contains(wid)
+                }
+            }
+            guard let landable else {
+                let unsettled = (readable[pid] ?? []).contains { !unmanaged.contains($0) }
+                    && WorldReader.manages(pid: pid, fresh: true)
+                if newbornAppStep(landed: false, unsettled: unsettled) == .sweep { wantsSweep = true }
+                continue
+            }
             awaitedApps.removeValue(forKey: pid)
             // "Bound in a layout" is the same bar the window half of this
             // settle applies to a window a creation notification named — but
@@ -2334,19 +2375,29 @@ final class Daemon: @unchecked Sendable {
             // and the frame-write check owns that.
             Trace.record(
                 "create.settle", ms: Self.ms(since: t0),
-                detail: "pid \(pid) after \(rung + 1) sweep(s) — window \(landable) landed"
+                detail: "pid \(pid) at rung \(rung + 1) — window \(landable) landed"
             )
         }
         for (wid, t0) in awaitedWindows {
-            let tiled = applier.isBound(wid)
-                && sp.workspaces.values.contains { $0.layout.windows.contains(wid) }
-            guard tiled || unmanaged.contains(wid) else { continue }
-            awaitedWindows.removeValue(forKey: wid)
-            Trace.record(
-                "create.settle", ms: Self.ms(since: t0),
-                detail: "\(wid) after \(rung + 1) sweep(s)\(tiled ? "" : ", unmanaged")"
-            )
+            // On a hidden desktop — a rule sent it there — it cannot be bound
+            // until that desktop shows, and sweeping does not change that.
+            let home = sp.order.first { sp.layout(on: $0)?.windows.contains(wid) == true }
+            let tiled = home.map { applier.isBound(wid) || !sp.visibleSpaces.contains($0) } ?? false
+            let landed = tiled || unmanaged.contains(wid)
+            switch newbornStep(look: landed ? .window : WorldReader.look(at: wid), landed: landed, rung: rung) {
+            case .sweep: wantsSweep = true
+            case .wait: break
+            case .settled:
+                awaitedWindows.removeValue(forKey: wid)
+                // Two phases, so `create.settle` says how long a window takes
+                // to land and is not drowned by the tooltips.
+                Trace.record(
+                    landed ? "create.settle" : "create.ignored", ms: Self.ms(since: t0),
+                    detail: "\(wid) at rung \(rung + 1)\(tiled ? "" : ", unmanaged")"
+                )
+            }
         }
+        return wantsSweep
     }
 
     private static func ms(since t0: DispatchTime) -> Double {
@@ -2530,11 +2581,19 @@ final class Daemon: @unchecked Sendable {
         case .windowCreated(let pid, let wid):
             bus.emit(DaemonEvent(kind: .windowCreated, window: wid, app: "pid=\(pid)"))
             if let wid {
+                compareWithServer(wid)
+                // Even when the server has named it already: that the app
+                // names it now means its element is ready to be bound.
                 awaitWindow(wid)
-            } else {
+            } else if !serverTrust.trusted {
+                // Unnamed. The server names every window, so with it there is
+                // nothing to look for.
                 scheduleSync()
             }
         case .windowDestroyed(let wid):
+            awaitedWindows.removeValue(forKey: wid)
+            // Reported twice, by the server and by the app: once is enough.
+            if serverTrust.trusted, pid(of: wid) == nil { return }
             bus.emit(DaemonEvent(kind: .windowDestroyed, window: wid))
             let wasFocused = systemFocusLock.withLock { systemFocusLocked } == wid
             // Drop the window from every layout immediately so the survivors
@@ -2547,7 +2606,7 @@ final class Daemon: @unchecked Sendable {
             applyDesktops(showing: [], also: was)
             if wasFocused, let was { guardFocusAfterClose(on: was) }
             bus.emit(stateChangedEvent())
-            scheduleSync()
+            scheduleSync(fast: !serverTrust.trusted)
         case .windowMoved(let wid), .windowResized(let wid):
             // Our own writes echo back as moved/resized notifications (classic
             // tiling-WM feedback loop, §11 risk 7). Drop them; a genuine user
@@ -2588,14 +2647,15 @@ final class Daemon: @unchecked Sendable {
         case .appLaunched(let pid, let bundleID):
             bus.emit(DaemonEvent(kind: .appLaunched, app: "\(bundleID) pid=\(pid)"))
             awaitApp(pid)
-            scheduleSync()
+            // Its first window will be announced; there is none to read yet.
+            if !serverTrust.trusted { scheduleSync() }
         case .appTerminated(let pid, let bundleID):
             bus.emit(DaemonEvent(kind: .appTerminated, app: "\(bundleID) pid=\(pid)"))
             awaitedApps.removeValue(forKey: pid)
             applier.forgetApp(pid: pid)
             observers.forgetApp(pid: pid)
             WorldReader.forgetOwner(pid: pid)
-            scheduleSync()  // same dead-wid-lingers race as windowDestroyed
+            scheduleSync(fast: !serverTrust.trusted)  // same dead-wid-lingers race as windowDestroyed
         case .spaceChanged:
             // Closes the S0 cold-start gap: windows on a newly visited space
             // become AX-bindable here (apply-on-space_changed, §5.0). Runs
@@ -2620,6 +2680,104 @@ final class Daemon: @unchecked Sendable {
             let settle = DispatchWorkItem { [weak self] in self?.displaysSettled() }
             pendingDisplaySettle = settle
             syncQueue.asyncAfter(deadline: .now() + 0.5, execute: settle)
+        }
+    }
+
+    // MARK: - WindowServer events
+
+    /// How long a window has to stay off screen before its tile is given up.
+    /// Some apps hide and show a window while rebuilding it, and a desktop
+    /// switch reports its windows before the switch itself.
+    private static let orderedOutSettle = 0.08
+
+    /// What the WindowServer said, on `syncQueue`. Every branch ends in the
+    /// path the Accessibility events take, sooner.
+    private func handleServerEvent(_ event: ServerEvent) {
+        switch event {
+        case .joined(let wid, let desktop):
+            if serverTrust.heard(wid, at: ProcessInfo.processInfo.systemUptime) {
+                fputs("weftd: window events arrive from the WindowServer\n", stderr)
+            }
+            // One weft lays out on another desktop has moved there.
+            let sp = readSpaces()
+            if let home = sp.order.first(where: { sp.layout(on: $0)?.windows.contains(wid) == true }), home != desktop {
+                scheduleSync()
+            } else {
+                newWindow(wid)
+            }
+        case .left(let wid, _):
+            orderedOut.remove(wid)
+            guard pid(of: wid) != nil else {
+                awaitedWindows.removeValue(forKey: wid)
+                return
+            }
+            guard WorldReader.frame(of: wid) != nil else {
+                handleObserverEvent(.windowDestroyed(wid))
+                return
+            }
+            // Still there: it moved to another desktop — a drag in Mission
+            // Control, or weft's own move, which the sweep then agrees with.
+            // On none yet, it is between two, on its way into or out of full
+            // screen; a sweep now would forget its place, and `joined` follows.
+            if !SpaceControl.spacesForWindow(wid).isEmpty { scheduleSync() }
+        case .orderedIn(let wid):
+            orderedOut.remove(wid)
+            newWindow(wid)
+        case .orderedOut(let wid):
+            orderedOut.insert(wid)
+            pendingOrderedOut?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.settleOrderedOut() }
+            pendingOrderedOut = work
+            syncQueue.asyncAfter(deadline: .now() + Self.orderedOutSettle, execute: work)
+        }
+    }
+
+    /// Wait for a window to land, unless it already has or is being waited
+    /// for. Cheap to be wrong about: the ladder looks before it sweeps.
+    private func newWindow(_ wid: WindowID) {
+        guard !missionControlOpen, awaitedWindows[wid] == nil,
+              !core.sync(execute: { self.unmanaged.contains(wid) }),
+              !readSpaces().workspaces.values.contains(where: { $0.layout.windows.contains(wid) })
+        else { return }
+        let look = WorldReader.look(at: wid)
+        guard look == .window || look == .notYet else { return }
+        // A window made hidden and shown later says only that it was shown.
+        serverEvents.watch(also: wid)
+        awaitWindow(wid)
+    }
+
+    /// Give up the tiles of windows that were closed but kept by their app
+    /// (Ghostty, most Electron apps). Nothing else reports this; it used to be
+    /// noticed at the next focus change.
+    private func settleOrderedOut() {
+        let candidates = orderedOut
+        orderedOut.removeAll()
+        guard !candidates.isEmpty, !missionControlOpen, !SystemChecks.screenLocked() else { return }
+        let sp = readSpaces()
+        let held = candidates.filter { wid in sp.workspaces.values.contains { $0.layout.windows.contains(wid) } }
+        guard !held.isEmpty else { return }
+        let gone = closedButKept(
+            orderedOut: held, onScreen: WorldReader.onScreenWindowIDs(),
+            showing: Set(SpaceControl.currentSpaceByDisplay().values), desktops: SpaceControl.spacesForWindow
+        )
+        for wid in gone.sorted() { handleObserverEvent(.windowDestroyed(wid)) }
+    }
+
+    /// Accessibility named a window. How long after the server did, for the
+    /// trace — and if the server never does, a mark against relying on it.
+    private func compareWithServer(_ wid: WindowID) {
+        if let heard = serverTrust.heardAt(wid) {
+            // Much later is the app naming an old window again, not this one.
+            let lead = (ProcessInfo.processInfo.systemUptime - heard) * 1000
+            if lead < 2_000 { Trace.record("server.lead", ms: lead) }
+            return
+        }
+        // Known already (a window coming out of the Dock), or not one the
+        // server would file on a desktop (a menu): no miss.
+        guard serverTrust.trusted, pid(of: wid) == nil, WorldReader.look(at: wid) == .window else { return }
+        syncQueue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.serverTrust.shouldHaveHeard(wid) else { return }
+            fputs("weftd: the WindowServer stopped announcing windows — asking each app from here on\n", stderr)
         }
     }
 
@@ -3463,6 +3621,7 @@ final class Daemon: @unchecked Sendable {
         let number = readSpaces().active[to].flatMap { readSpaces().number(of: $0) }.map { "desktop \($0)" } ?? "that desktop"
         switch method {
         case .bridged:
+            let tBefore = Trace.start("switch.prepare")
             let sp = readSpaces()
             let members = sp.workspace(on: to)?.members ?? []
             let hiddenApps = Set(NSWorkspace.shared.runningApplications.filter(\.isHidden).map(\.processIdentifier))
@@ -3470,7 +3629,10 @@ final class Daemon: @unchecked Sendable {
             let expectShown = members.filter { pids[$0].map { !hiddenApps.contains($0) } ?? false }
             let onScreenBefore = WorldReader.onScreenWindowIDs()
             let expectHidden = (sp.workspace(on: from)?.members ?? []).filter { onScreenBefore.contains($0) }
-            let r = NativeBridge.switchDisplay(display, from: from, to: to, windows: false)
+            tBefore.end()
+            let r = Trace.time("switch.land") {
+                NativeBridge.switchDisplay(display, from: from, to: to, windows: false)
+            }
             guard r.verdict.landed else {
                 disableBridgedSwitch("the display did not read back \(number): \(r.verdict.detail)")
                 return switchDesktop(display: display, from: SpaceControl.currentSpaceByDisplay()[display] ?? from, to: to)

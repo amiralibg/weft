@@ -645,7 +645,7 @@ public final class AXApplier: @unchecked Sendable {
         var resizes: [(wid: WindowID, frame: Frame, pid: Int32)] = []
         // Without a WindowServer move that lands, positions go the slow way
         // with the sizes, through Accessibility.
-        let slsMoves = PrivateAPI.canMoveOtherAppsWindows
+        let slsMoves = PrivateAPI.otherAppsMovesProven
         let transaction = slsMoves ? SLSTransactionCreate(cid) : nil
         var moved = false
         for (wid, frame) in frames {
@@ -726,7 +726,7 @@ public final class AXApplier: @unchecked Sendable {
                         // the origin restating, and that is WindowServer-local
                         // when the WindowServer move lands.
                         var origin = CGPoint(x: item.frame.x, y: item.frame.y)
-                        if PrivateAPI.canMoveOtherAppsWindows {
+                        if PrivateAPI.otherAppsMovesProven {
                             SLSMoveWindow(self.cid, item.wid, &origin)
                         } else if let v = AXValueCreate(.cgPoint, &origin) {
                             AXUIElementSetAttributeValue(el, kAXPositionAttribute as CFString, v)
@@ -748,13 +748,12 @@ public final class AXApplier: @unchecked Sendable {
         guard liveAnimator.enabled, !todo.isEmpty,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         else { return [:] }
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        let onScreen = Set(list.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
+        let onScreen = WorldReader.onScreenWindowIDs()
         let displays = Self.activeDisplays()
         var out: [WindowID: CGRect] = [:]
         for item in todo {
             var pre = CGRect.zero
-            guard onScreen.contains(UInt32(item.wid)), Self.readBounds(item.wid, &pre) == 0 else { continue }
+            guard onScreen.contains(item.wid), Self.readBounds(item.wid, &pre) == 0 else { continue }
             if liveAnimator.isAnimating(item.wid) {
                 out[item.wid] = pre
                 continue
@@ -833,9 +832,10 @@ public final class AXApplier: @unchecked Sendable {
                 }
                 func position() {
                     var p = CGPoint(x: frame.x, y: frame.y)
-                    if PrivateAPI.canMoveOtherAppsWindows {
-                        SLSMoveWindow(cid, wid, &p)
-                    } else if let v = AXValueCreate(.cgPoint, &p) {
+                    // Until a move is proven this is also the check, which the
+                    // first step long enough to show anything settles.
+                    if PrivateAPI.moveOtherAppsWindow(cid, wid, to: p) == 0, PrivateAPI.otherAppsMovesProven { return }
+                    if let v = AXValueCreate(.cgPoint, &p) {
                         AXUIElementSetAttributeValue(el, kAXPositionAttribute as CFString, v)
                     }
                 }
@@ -854,7 +854,7 @@ public final class AXApplier: @unchecked Sendable {
     /// moves on whatever frame its app's queue got to, and a four-window
     /// space visibly rearranges in stages.
     private func commitPositions(_ items: [(wid: WindowID, frame: Frame, pid: Int32)]) {
-        guard items.count > 1, PrivateAPI.canMoveOtherAppsWindows,
+        guard items.count > 1, PrivateAPI.otherAppsMovesProven,
               let transaction = SLSTransactionCreate(cid)
         else { return }
         for item in items {

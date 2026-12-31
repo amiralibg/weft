@@ -2353,3 +2353,69 @@ on another display. For 0.6 s, focus landing off that desktop is sent to the
 tile that took the closed one's space, once; a click or a command in that time
 is the user choosing, and wins. Shuttle holds its ribbon still after a close
 for the same reason.
+
+## 33. Work nobody asked for — 2026-12-31
+
+Read off one Mac's `weftctl query trace` after two days on 0.9.27.
+
+**The creation ladder swept for tooltips.** `create.settle` had a median of
+2,121 ms: more than half of 1,217 creations ran out of rungs. Accessibility
+announces every window an app makes, menus and tooltips included, and
+`WorldReader` drops those, so nothing ever settled them and each one cost up to
+eight full sweeps. The ladder now looks at the one window first
+(`Newborn.swift`) and sweeps only for a window a sweep would read. The trace
+splits in three: `create.settle` (landed), `create.ignored` (never a tile),
+`create.unsettled` (ran out).
+
+**Apps weft could not hear.** weft registers for an app's notifications as it
+launches, which is when an app is least likely to answer, and a refusal was
+final: 44 apps in two days, whose new windows and focus changes went unheard
+until they were relaunched. Refusals are now retried, doubling from 0.1 s for
+about 25 s, and a late yes reads the windows that were missed. For the same
+reason an app seen as a background one is asked again after 10 s.
+
+**The switch read a window list nobody looked at.** `awaitSwitch` fetched the
+on-screen list on every poll even on the keystroke path, where there is
+nothing to judge with it. The list itself is now ids only
+(`weft_on_screen_windows`: 0.55 ms against 1.37 ms). `switch.prepare` and
+`switch.land` say where the rest of a switch goes.
+
+**SkyLight's first call is not thread-safe.** Two threads making the process's
+first `SLSCopyManagedDisplaySpaces` call together crash in
+`SLSWMBridgeDelegate`. Found by the platform tests, about 1 run in 12 once
+their timing changed. The shim now makes that first call once, before it hands
+out a connection id.
+
+## 34. Asking the WindowServer instead of each app — 2026-12-31
+
+Every window event weft had came through the window's own app: it had to accept
+weft's Accessibility request, and then get round to answering. `ServerEvents`
+adds the WindowServer's own notifications (spike S13): a window joined or left
+a desktop, for every app, unasked; ordered in or out, for the windows weft
+names.
+
+**What it changes.** A new window is looked at the moment the server names it.
+A window closed but kept by its app (Ghostty, most Electron apps) gives its
+tile back about 80 ms later; until now that waited for the next focus change.
+One shown again is tiled again. With the stream trusted, the sweeps that
+existed because an event might have been missed are gone.
+
+**Trust.** Registration returning 0 proves nothing (S8). The stream is relied on
+once an event has arrived and dropped for the launch after it misses three
+windows in a row that Accessibility announced (`ServerEventTrust`).
+Accessibility stays: it is the fallback, it is what focus comes from, and its
+"window created" says the element can be bound.
+
+**Ordered out is not closed.** A swipe or Mission Control orders every window of
+every desktop in, then out. Only a window that is still off screen 80 ms later
+and filed on a desktop that is showing has given up its tile (`closedButKept`).
+
+**Two older faults the test app showed.**
+- The clock that gives up on a window Accessibility cannot see ran while the
+  window was hidden, so one shown again after a second was ignored for good.
+- On macOS 27 the WindowServer accepts a move of another app's window and does
+  nothing. The first glide of every launch believed it: the window grew in the
+  wrong place for half a second and jumped. Glides and drags now use that move
+  only once it is proven, and the first glide's first step is the proof.
+- The menu bar set its title and a new icon every 5 s with nothing changed, and
+  AppKit redrew it on each display: most of weft's idle CPU with two of them.

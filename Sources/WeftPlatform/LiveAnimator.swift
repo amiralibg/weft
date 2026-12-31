@@ -117,7 +117,7 @@ public final class LiveAnimator: @unchecked Sendable {
             if link == nil {
                 lastTick = now
                 let me = Unmanaged.passUnretained(self).toOpaque()
-                link = weft_display_link_start(CGMainDisplayID(), { context, _ in
+                link = weft_display_link_start(Self.clockDisplay(for: to), { context, _ in
                     guard let context else { return }
                     Unmanaged<LiveAnimator>.fromOpaque(context).takeUnretainedValue().tick()
                 }, me)
@@ -142,6 +142,17 @@ public final class LiveAnimator: @unchecked Sendable {
     }
 
     // MARK: Motion
+
+    /// The display whose refresh a glide steps on: the one the window is on.
+    /// The main display's clock ran a glide on a 120 Hz monitor at the
+    /// laptop's 60, and beat against it at any other pair of rates.
+    static func clockDisplay(for target: CGRect) -> CGDirectDisplayID {
+        var id: CGDirectDisplayID = 0
+        var count: UInt32 = 0
+        let centre = CGPoint(x: target.midX, y: target.midY)
+        guard CGGetDisplaysWithPoint(centre, 1, &id, &count) == .success, count > 0 else { return CGMainDisplayID() }
+        return id
+    }
 
     private func tick() {
         var posts: [(WindowID, Int32, Frame)] = []

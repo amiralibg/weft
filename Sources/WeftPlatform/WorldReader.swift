@@ -195,8 +195,8 @@ public enum WorldReader {
         for w in info {
             guard (w[kCGWindowLayer as String] as? Int) == 0 else { continue }
             let boundsDict = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
-            guard (boundsDict["Width"] as? Double ?? 0) > 100,
-                  (boundsDict["Height"] as? Double ?? 0) > 100
+            guard (boundsDict["Width"] as? Double ?? 0) > minimumSide,
+                  (boundsDict["Height"] as? Double ?? 0) > minimumSide
             else { continue }
             let owner = w[kCGWindowOwnerName as String] as? String ?? "?"
             guard owner != "borders" && owner != "WeftBar" && owner != "weft-bar" else { continue }
@@ -219,7 +219,7 @@ public enum WorldReader {
             // icon, `.accessory` activation policy. That is the whole test,
             // and it costs a cached lookup rather than the AX subrole round
             // trip this path is not allowed to make.
-            guard manageMenubarApps || isManageableOwner(pid: pid) else { continue }
+            guard manages(pid: pid) else { continue }
             candidates.append(Candidate(
                 wid: wid,
                 app: owner,
@@ -264,11 +264,15 @@ public enum WorldReader {
 
     /// Owners whose windows weft manages: apps with a Dock icon.
     ///
-    /// Cached per pid because this runs for every window on every snapshot and
-    /// an app's activation policy does not change under us; the cache is
-    /// bounded by dropping pids that are no longer running.
+    /// Cached per pid because this runs for every window on every snapshot. A
+    /// "yes" is kept; a "no" is asked again after `backgroundRecheck`, because
+    /// an app can start in the background and become an ordinary one a moment
+    /// later — read in between, its windows used to stay invisible to weft
+    /// until it was relaunched. The cache is bounded by dropping pids that
+    /// are no longer running.
     private static let ownerPolicyLock = NSLock()
-    private nonisolated(unsafe) static var ownerIsRegular: [Int32: Bool] = [:]
+    private nonisolated(unsafe) static var ownerIsRegular: [Int32: (regular: Bool, asked: TimeInterval)] = [:]
+    private static let backgroundRecheck: TimeInterval = 10
 
     /// Set from config. Opt-in, for the rare agent app with a real window.
     private nonisolated(unsafe) static var _manageMenubarApps = false
@@ -277,13 +281,17 @@ public enum WorldReader {
         set { ownerPolicyLock.withLock { _manageMenubarApps = newValue } }
     }
 
-    static func isManageableOwner(pid: Int32) -> Bool {
-        if let known = ownerPolicyLock.withLock({ ownerIsRegular[pid] }) { return known }
+    static func isManageableOwner(pid: Int32, fresh: Bool = false) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let known = ownerPolicyLock.withLock({ ownerIsRegular[pid] }) {
+            if known.regular { return true }
+            if !fresh, now - known.asked < backgroundRecheck { return false }
+        }
         guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
         let regular = app.activationPolicy == .regular
         ownerPolicyLock.withLock {
             if ownerIsRegular.count > 512 { ownerIsRegular.removeAll() }
-            ownerIsRegular[pid] = regular
+            ownerIsRegular[pid] = (regular, now)
         }
         return regular
     }
@@ -314,16 +322,67 @@ public enum WorldReader {
     /// Every window the WindowServer has ordered in, on any display. One
     /// call, no app IPC — cheap enough to run on every focus change, which is
     /// the one event a window that is closed-but-kept reliably produces.
+    /// Ids only (`WindowListShim.h`): no caller reads anything else.
     public static func onScreenWindowIDs() -> Set<WindowID> {
-        guard let info = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
-        ) as? [[String: Any]] else { return [] }
-        var out = Set<WindowID>()
+        var capacity = 256
+        while true {
+            var ids = [UInt32](repeating: 0, count: capacity)
+            let count = Int(weft_on_screen_windows(&ids, Int32(capacity)))
+            guard count >= 0 else { return [] }
+            guard count > capacity else {
+                return Set(ids.prefix(count).lazy.filter { $0 != 0 }.map { WindowID($0) })
+            }
+            capacity = count + 64
+        }
+    }
+
+    /// What the window list says about one window an app just announced, by
+    /// the same tests `readWindows` applies. One entry read, no sweep.
+    public static func look(at wid: WindowID) -> NewbornLook {
+        // The window list leaves out a window that is not on screen; its
+        // bounds still answer, and it may be about to show.
+        guard let w = PublicPaths.info(of: wid) else { return frame(of: wid) == nil ? .absent : .notYet }
+        guard (w[kCGWindowLayer as String] as? Int) == 0 else { return .neverTiled }
+        let pid = Int32(w[kCGWindowOwnerPID as String] as? Int ?? 0)
+        guard pid != ownPID else { return .neverTiled }
+        guard manages(pid: pid, fresh: true) else { return isLaunching(pid: pid) ? .notYet : .neverTiled }
+        guard let f = PublicPaths.bounds(w), f.width > minimumSide, f.height > minimumSide
+        else { return .notYet }
+        return .window
+    }
+
+    /// Whether an app started recently enough to still turn from a background
+    /// app into an ordinary one.
+    private static func isLaunching(pid: Int32) -> Bool {
+        guard let started = NSRunningApplication(processIdentifier: pid)?.launchDate else { return false }
+        return Date().timeIntervalSince(started) < 30
+    }
+
+    /// The windows `pid` owns that a sweep would read. One window-list read.
+    public static func readableWindows(ownedBy pids: Set<Int32>) -> [Int32: [WindowID]] {
+        guard !pids.isEmpty, let info = CGWindowListCopyWindowInfo(
+            [.excludeDesktopElements], kCGNullWindowID
+        ) as? [[String: Any]] else { return [:] }
+        var out: [Int32: [WindowID]] = [:]
         for w in info {
-            if let n = w[kCGWindowNumber as String] as? Int, n != 0 { out.insert(WindowID(n)) }
+            guard let pid = (w[kCGWindowOwnerPID as String] as? Int).map(Int32.init), pids.contains(pid),
+                  (w[kCGWindowLayer as String] as? Int) == 0,
+                  let f = PublicPaths.bounds(w), f.width > minimumSide, f.height > minimumSide,
+                  let wid = w[kCGWindowNumber as String] as? Int, wid != 0
+            else { continue }
+            out[pid, default: []].append(WindowID(wid))
         }
         return out
     }
+
+    /// Whether weft manages this app's windows at all. `fresh` asks again
+    /// about an app the cache has as a background one.
+    public static func manages(pid: Int32, fresh: Bool = false) -> Bool {
+        manageMenubarApps || isManageableOwner(pid: pid, fresh: fresh)
+    }
+
+    /// A window no bigger than this either way is a widget, not a window (S0).
+    private static let minimumSide = 100.0
 
     /// Which process owns a window. One window-list read, no app IPC.
     ///

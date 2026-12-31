@@ -114,12 +114,16 @@ public enum NativeBridge {
     ) -> Switched {
         let cid = WorldReader.cid
         let deadline = Date().addingTimeInterval(0.3)
+        // With no window to judge — the keystroke path — the list is not read:
+        // it is a round trip to a WindowServer busy drawing the new desktop,
+        // on every poll, for an answer nobody looks at.
+        let judgesWindows = !expectShown.isEmpty || !expectHidden.isEmpty
         var verdict: SwitchVerdict
         repeat {
             verdict = SwitchVerdict.judge(
                 target: to, currentAfter: SLSManagedDisplayGetCurrentSpace(cid, display as CFString),
                 expectShown: expectShown, expectHidden: expectHidden,
-                onScreen: WorldReader.onScreenWindowIDs(), quorum: quorum
+                onScreen: judgesWindows ? WorldReader.onScreenWindowIDs() : [], quorum: quorum
             )
             if verdict.landed { break }
             usleep(1_000)

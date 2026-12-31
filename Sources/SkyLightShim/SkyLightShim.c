@@ -49,6 +49,8 @@
     X(SLSTransactionSetWindowTransform)          \
     X(SLSTransactionSetWindowAlpha)              \
     X(SLWindowContextCreate)                     \
+    X(SLSRegisterConnectionNotifyProc)           \
+    X(SLSRequestNotificationsForWindows)         \
     X(CGSNewRegionWithRectList)                  \
     X(CGSReleaseRegion)                          \
     X(_AXUIElementGetWindow)
@@ -121,6 +123,28 @@ static void *weft_macho_find_symbol(const char *symbol) {
     return NULL;
 }
 
+// MARK: - First use
+//
+// SkyLight makes its window-management bridge delegate the first time a
+// process asks for the desktops, with no lock: two threads making that first
+// call together release each other's object, and the process dies in
+// objc_storeWeak or objc_release (seen on 27.0.1, SLSWMBridgeDelegate). Every
+// other call needs a connection id, so the first request for one makes the
+// delegate, once, while anyone else asking waits.
+
+static weft_SLSMainConnectionID_fn weft_real_main_connection = NULL;
+static pthread_once_t weft_primed = PTHREAD_ONCE_INIT;
+
+static void weft_prime_once(void) {
+    CFArrayRef spaces = SLSCopyManagedDisplaySpaces(weft_real_main_connection());
+    if (spaces != NULL) CFRelease(spaces);
+}
+
+static SLConnectionID weft_main_connection(void) {
+    pthread_once(&weft_primed, weft_prime_once);
+    return weft_real_main_connection();
+}
+
 static void weft_resolve_once(void) {
     void *skylight = dlopen(
         "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_LOCAL
@@ -132,6 +156,10 @@ static void weft_resolve_once(void) {
         } else {
             found = skylight ? dlsym(skylight, weft_symbols[i].name) : NULL;
             if (found == NULL) found = dlsym(RTLD_DEFAULT, weft_symbols[i].name);
+        }
+        if (found != NULL && weft_symbols[i].slot == (void **)&weft_p_SLSMainConnectionID) {
+            weft_real_main_connection = (weft_SLSMainConnectionID_fn)found;
+            found = (void *)weft_main_connection;
         }
         weft_resolved_address[i] = found;
         *weft_symbols[i].slot = found;

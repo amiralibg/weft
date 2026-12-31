@@ -694,3 +694,19 @@ Both displays were back on their starting spaces after the probe.
    go. What it costs is macOS's own window UI: Mission Control, ⌘-Tab and the Dock would
    see every window on one Space. Nothing here settles that trade; it establishes that
    the trade is available.
+
+## S13 — WindowServer window events (2026-12-31, macOS 27.0.1, SIP on)
+
+`spikes/wsevents.swift`. `SLSRegisterConnectionNotifyProc` from an ordinary
+connection, about another process's window. Delivered on the main run loop.
+
+| event | payload | needs `SLSRequestNotificationsForWindows` |
+|---|---|---|
+| 1325 joined a desktop | desktop u64, window u32 | no |
+| 1326 left a desktop | desktop u64, window u32 | no |
+| 815 ordered in, 816 ordered out | window u32 | yes |
+| 806 moved, 807 resized, 804 closed | window u32 | yes |
+
+`orderOut` and a kept `close` send 816 only; the window keeps its desktop and
+leaves the public window list. A swipe or Mission Control sends 815 and then
+816 for the windows of every desktop.

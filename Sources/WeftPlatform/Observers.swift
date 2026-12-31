@@ -185,6 +185,11 @@ public final class ObserverSet: @unchecked Sendable {
     private var windowElements: [WindowID: AXUIElement] = [:]
     private var ncTokens: [NSObjectProtocol] = []
     private var axFailedPids: Set<Int32> = []
+    /// App-level notifications an app has not accepted yet, and how often it
+    /// has been asked. Observer-thread only.
+    private var missingNotes: [Int32: (notes: [String], tries: Int)] = [:]
+    /// Times a window's own notifications were refused. Observer-thread only.
+    private var windowRefusals: [WindowID: Int] = [:]
     private var started = false
     /// The Dock's observer, for Mission Control. Replaced when the Dock
     /// restarts. Observer-thread only.
@@ -260,6 +265,7 @@ public final class ObserverSet: @unchecked Sendable {
     public func forgetWindow(_ wid: WindowID) {
         loop.perform { [weak self] in
             self?.windowElements.removeValue(forKey: wid)
+            self?.windowRefusals.removeValue(forKey: wid)
         }
     }
 
@@ -277,6 +283,7 @@ public final class ObserverSet: @unchecked Sendable {
             }
             self.appElements.removeValue(forKey: pid)
             self.axFailedPids.remove(pid)
+            self.missingNotes.removeValue(forKey: pid)
         }
     }
 
@@ -299,6 +306,8 @@ public final class ObserverSet: @unchecked Sendable {
             self.appObservers = [:]
             self.appElements = [:]
             self.windowElements = [:]
+            self.missingNotes = [:]
+            self.windowRefusals = [:]
             if let dock = self.dockObserver {
                 CFRunLoopRemoveSource(
                     CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(dock.observer), CFRunLoopMode.defaultMode!
@@ -373,25 +382,16 @@ public final class ObserverSet: @unchecked Sendable {
                 AXObserverGetRunLoopSource(observer),
                 CFRunLoopMode.defaultMode!
             )
-            var addFailed = false
-            for note in [
-                kAXWindowCreatedNotification,
-                kAXFocusedWindowChangedNotification,
-            ] as [String] {
-                if AXObserverAddNotification(observer, appEl, note as CFString, nil) != .success {
-                    addFailed = true
-                }
-            }
-            if addFailed, axFailedPids.insert(pid).inserted {
-                fputs("weftd: AX notifications denied for pid \(pid) (grant Accessibility)\n", stderr)
-            }
             appObservers[pid] = observer
             appElements[pid] = appEl
+            missingNotes[pid] = ([kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification], 0)
+            registerAppNotes(pid: pid)
         }
         for (wid, pid) in windows where windowElements[wid] == nil && pid != me {
             guard let observer = appObservers[pid] else { continue }  // no AX for this app
             guard let el = windowElement(pid: pid, wid: wid) else { continue }
             let refcon = UnsafeMutableRawPointer(bitPattern: UInt(wid))
+            var busy = false
             for note in [
                 kAXUIElementDestroyedNotification,
                 kAXWindowMiniaturizedNotification,
@@ -399,15 +399,81 @@ public final class ObserverSet: @unchecked Sendable {
                 kAXWindowMovedNotification,
                 kAXWindowResizedNotification,
             ] as [String] {
-                if AXObserverAddNotification(observer, el, note as CFString, refcon) != .success,
-                   axFailedPids.insert(pid).inserted
-                {
-                    fputs("weftd: AX notifications denied for pid \(pid) (grant Accessibility)\n", stderr)
-                }
+                let answer = AXObserverAddNotification(observer, el, note as CFString, refcon)
+                // One timeout is enough: the rest would only wait as long.
+                if Self.retryable(answer) { busy = true; break }
             }
+            // An app too busy to answer is asked again by the next sweep, a
+            // few times; recorded as watched, it never was.
+            if busy, windowRefusals[wid, default: 0] < Self.windowTries {
+                windowRefusals[wid, default: 0] += 1
+                continue
+            }
+            windowRefusals.removeValue(forKey: wid)
             windowElements[wid] = el
         }
     }
+
+    /// Ask an app for the notifications it has not accepted yet, and again a
+    /// little later if it still will not.
+    ///
+    /// weft asks as soon as an app launches, so that its first window's
+    /// creation can be heard — which is also when an app is least likely to
+    /// answer. The refusal used to be final: the app counted as watched, and
+    /// weft heard none of its new windows or focus changes until it was
+    /// relaunched (44 apps in two days on one Mac).
+    private func registerAppNotes(pid: Int32) {
+        guard let observer = appObservers[pid], let appEl = appElements[pid],
+              let pending = missingNotes[pid]
+        else { return }
+        var left: [String] = []
+        var refusal = AXError.success
+        for note in pending.notes {
+            // After one timeout the app is not answering; do not wait again.
+            if refusal == .cannotComplete { left.append(note); continue }
+            let answer = AXObserverAddNotification(observer, appEl, note as CFString, nil)
+            if Self.retryable(answer) {
+                left.append(note)
+                refusal = answer
+            }
+        }
+        guard !left.isEmpty else {
+            missingNotes.removeValue(forKey: pid)
+            // It opened windows while nobody was listening: read them now.
+            if pending.tries > 0 { forward(.windowCreated(pid: pid, wid: nil)) }
+            return
+        }
+        guard let delay = Self.retryDelay(afterTry: pending.tries) else {
+            missingNotes.removeValue(forKey: pid)
+            if axFailedPids.insert(pid).inserted {
+                let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "an app"
+                fputs("weftd: \(name) (pid \(pid)) will not say when its windows change (AX error \(refusal.rawValue))\n", stderr)
+            }
+            return
+        }
+        missingNotes[pid] = (left, pending.tries + 1)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.loop.perform { [weak self] in self?.registerAppNotes(pid: pid) }
+        }
+    }
+
+    /// Whether asking again could get a different answer. An app that has no
+    /// such notification, or already sends it, has given its final one.
+    static func retryable(_ answer: AXError) -> Bool {
+        switch answer {
+        case .success, .notificationAlreadyRegistered, .notificationUnsupported: false
+        default: true
+        }
+    }
+
+    /// How long to wait after the given refusal, doubling from a tenth of a
+    /// second; nil once it is time to give up, about 25 s in all.
+    static func retryDelay(afterTry tries: Int) -> TimeInterval? {
+        tries < 8 ? 0.1 * Double(1 << tries) : nil
+    }
+
+    private static let windowTries = 5
 
     /// Find the AX element for a wid by enumerating its app (read-only).
     private func windowElement(pid: Int32, wid: WindowID) -> AXUIElement? {
