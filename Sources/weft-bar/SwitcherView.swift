@@ -96,19 +96,7 @@ struct SwitcherView: View {
                 // others sits in the middle, and there are never enough cards
                 // for laziness to pay.
                 VStack(spacing: SwitcherGrid.spacing) {
-                    ForEach(rows, id: \.first?.id) { row in
-                        HStack(spacing: SwitcherGrid.spacing) {
-                            ForEach(row) { entry in
-                                SwitcherCard(
-                                    entry: entry, picture: state.pictures[entry.id], icon: state.icon(entry.pid),
-                                    width: state.grid.cardWidth, isSelected: entry.id == state.model.selected?.id,
-                                    pointerMoved: { state.pointerMoved }
-                                )
-                                .id(entry.id)
-                                .onTapGesture { state.onPick(entry.id) }
-                            }
-                        }
-                    }
+                    ForEach(rows, id: \.first?.id) { row in cardRow(row) }
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -117,6 +105,24 @@ struct SwitcherView: View {
                 if let id { scroll.scrollTo(id) }
             }
         }
+    }
+
+    // Views of their own, for Swift 6.2: nested in `cards` they are more than
+    // its type checker will work out.
+    private func cardRow(_ row: [SwitcherEntry]) -> some View {
+        HStack(spacing: SwitcherGrid.spacing) {
+            ForEach(row) { entry in card(entry) }
+        }
+    }
+
+    private func card(_ entry: SwitcherEntry) -> some View {
+        SwitcherCard(
+            entry: entry, picture: state.pictures[entry.id], icon: state.icon(entry.pid),
+            width: state.grid.cardWidth, isSelected: entry.id == state.model.selected?.id,
+            pointerMoved: { state.pointerMoved }
+        )
+        .id(entry.id)
+        .onTapGesture { state.onPick(entry.id) }
     }
 
     private var rows: [[SwitcherEntry]] {
@@ -132,7 +138,8 @@ struct SwitcherCard: View {
     let width: Double
     let isSelected: Bool
     let pointerMoved: () -> Bool
-    @State private var hovering = false
+    // Spelled out: WeftCore has a `State` of its own.
+    @SwiftUI.State private var hovering = false
 
     private var title: String { entry.title.isEmpty ? entry.app : entry.title }
     private var place: String {
