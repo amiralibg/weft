@@ -202,13 +202,13 @@ Its source and guides were read for ideas (GPL-2: ideas only, no code). Taken
 already: WindowServer events, undo, scratchpads, the held switcher, making room
 during a drag. Still worth having, best first:
 
-- [ ] **Hold AXEnhancedUserInterface off for a whole glide.** weft turns it off
-      and on around every step (`drainLive`), up to three extra round trips a
-      frame for a Chromium or Electron window that has it on. OmniWM keeps it
-      off until the motion ends and retries a restore that failed. Measure
-      `ax.size` on such an app first.
-- [ ] **A lone window that does not fill a wide display.** `single-window-width
-      = 0.7`, centred, per display. One browser across 3840 points helps nobody.
+- [x] **Hold AXEnhancedUserInterface off for a whole glide.** Measured and left
+      alone (2026-12-31): it was off in all nine apps running here, four of
+      them Electron or Chromium, so weft only ever reads it, 0.02 to 0.05 ms a
+      step. Worth another look only if a report shows it on.
+- [x] **A lone window that does not fill a wide display.**
+      `single-window-max-width`, in points rather than a share, so that one
+      number leaves a laptop's screen filled (2026-12-31).
 - [ ] **Keys that go to the app.** A rule that hands chosen chords, or all of
       them, to one app while it has focus: a terminal's own ⌥H, a game, a VM.
 - [ ] **Focus and move across the edge of a display.** `focus east` at the last

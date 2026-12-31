@@ -345,6 +345,7 @@ outer-gap = 8
 stack-offset = 8                # how far a stack's members peek out
 default-layout = "bsp"          # bsp | float
 mouse-border-resize = true      # drag a window border to resize, no modifier
+single-window-max-width = 0     # 2000 keeps a lone window from filling a wide display
 drag-to-rearrange = true        # drag a title bar to rearrange the tiles
 mouse-modifier = "alt"          # hold to drag a window by its body
 mouse-follows-focus = true

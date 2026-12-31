@@ -306,6 +306,19 @@ private struct GeneralPane: View {
                 DesktopHero(store: store)
             }
 
+            Section("A window on its own") {
+                Toggle(isOn: Binding(
+                    get: { store.singleWindowMaxWidth > 0 },
+                    set: { store.bind(\.singleWindowMaxWidth).wrappedValue = $0 ? 2000 : 0 }
+                )) {
+                    Text("Keep it from stretching across a wide screen")
+                    Text("It stands in the middle. Screens narrower than this are still filled.")
+                }
+                if store.singleWindowMaxWidth > 0 {
+                    SliderRow(title: "No wider than", value: store.bind(\.singleWindowMaxWidth), range: 800...3200)
+                }
+            }
+
             Section("Stacks") {
                 SliderRow(
                     title: "Windows behind peek out by",
@@ -1656,7 +1669,8 @@ private struct SliderRow: View {
                 Text("\(value) \(unit)")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                    .frame(width: 52, alignment: .trailing)
+                    .lineLimit(1)
+                    .frame(width: 66, alignment: .trailing)
             }
         } label: {
             Text(title)

@@ -746,3 +746,9 @@ private func exampleText() throws -> String {
     #expect(try loadConfig("[general]\n").general.dragToRearrange)
     #expect(try !loadConfig("[general]\ndrag-to-rearrange = false\n").general.dragToRearrange)
 }
+
+@Test func aSingleWindowFillsTheScreenUnlessGivenAWidth() throws {
+    #expect(try loadConfig("[general]\n").general.asTilingConfig().loneMaxWidth == 0)
+    #expect(try loadConfig("[general]\nsingle-window-max-width = 2000\n").general.asTilingConfig().loneMaxWidth == 2000)
+    #expect(throws: ConfigError.self) { try loadConfig("[general]\nsingle-window-max-width = 70\n") }
+}

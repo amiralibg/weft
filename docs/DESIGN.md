@@ -2524,3 +2524,13 @@ something does. macOS moves the window; weft reads the pointer every 16 ms while
 the button is down, since nothing says when it comes up. A size that changes is
 macOS's own edge tiling or an edge resize, and a release over another display is
 macOS filing the window there: both go to the settle of §32 as before.
+
+## 39. A window on its own — 2026-12-31
+
+`single-window-max-width` keeps a window that has the desktop to itself from
+stretching across a wide display: it stands in the middle at that width. In
+points, not a share of the screen: the trouble is how many points wide a page
+of text gets, and one number is then right for a laptop, which it leaves
+filled, and the display beside it. Off by default. A stack counts as one
+window, zoom still fills, and a window that will not go so narrow keeps its own
+width.

@@ -70,6 +70,11 @@ check-for-updates = true
 #   float — no tiling at all
 default-layout = "bsp"
 
+# A window alone on a desktop fills it. On a wide display that can be too much:
+# give a width in points and it stands in the middle, no wider than that.
+# Narrower screens are still filled. 0 is no limit.
+single-window-max-width = 0
+
 # Drag the border between two tiled windows to resize them, with no modifier
 # and no mode. Weft claims a plain click only when it lands inside a border's
 # grab strip, so every other click still reaches the app untouched. Set false

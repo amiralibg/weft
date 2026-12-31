@@ -175,13 +175,20 @@ public struct TilingConfig: Sendable, Equatable {
     /// axis, taken from siblings with room to spare; the stored ratios are
     /// not touched, so the room goes back when the window does.
     public var minimums: [WindowID: WindowMinimum]
+    /// The widest a window may be while it has the desktop to itself, in
+    /// points; it then stands in the middle. 0 for no limit. In points, so
+    /// that one number leaves a laptop's screen filled and keeps a browser
+    /// from being stretched across a 4K one.
+    public var loneMaxWidth: Double
 
     public init(
         innerGap: Double = 8,
         outerGap: OuterGap = OuterGap(top: 8, bottom: 8, left: 8, right: 8),
         stackOffset: Double = 8,
-        minimums: [WindowID: WindowMinimum] = [:]
+        minimums: [WindowID: WindowMinimum] = [:],
+        loneMaxWidth: Double = 0
     ) {
+        self.loneMaxWidth = loneMaxWidth
         self.innerGap = innerGap
         self.outerGap = outerGap
         self.stackOffset = stackOffset
@@ -243,12 +250,27 @@ public func layout(_ tree: Tree, in screen: Frame, config: TilingConfig) -> [Win
         out[fs] = inset
         return out
     }
+    let area = loneFrame(root, in: inset, config: config) ?? inset
     // Single window: no inner gap (edge-to-edge inside the outer inset).
-    if case .window(let id) = root { return [id: inset] }
+    if case .window(let id) = root { return [id: area] }
     var out: [WindowID: Frame] = [:]
-    layoutNode(root, in: inset, innerGap: config.innerGap,
+    layoutNode(root, in: area, innerGap: config.innerGap,
                stackOffset: config.stackOffset, minimums: config.minimums, out: &out)
     return out
+}
+
+/// The middle of `area` for a window, or one stack, that has it to itself and
+/// would be wider than `loneMaxWidth` there. Never narrower than the window
+/// itself accepts. Zoom does not ask: that is the user wanting all of it.
+private func loneFrame(_ root: Node, in area: Frame, config: TilingConfig) -> Frame? {
+    guard config.loneMaxWidth > 0, area.width > config.loneMaxWidth else { return nil }
+    switch root {
+    case .window: break
+    case .container(let c): guard c.layout == .stack || c.children.count == 1 else { return nil }
+    }
+    let least = minimumExtent(root, horizontal: true, innerGap: config.innerGap, minimums: config.minimums)
+    let width = min(max(config.loneMaxWidth, least), area.width)
+    return Frame(x: (area.x + (area.width - width) / 2).rounded(), y: area.y, width: width, height: area.height)
 }
 
 /// The least room `node` needs along one axis: a split along that axis needs

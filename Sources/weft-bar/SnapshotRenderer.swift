@@ -32,6 +32,16 @@ enum SnapshotRenderer {
                     to: dir.appendingPathComponent("settings-\(section.rawValue)-\(tag).png")
                 )
             }
+            // The whole General pane, with the rows a switch reveals. Set
+            // without `bind`, so nothing is saved.
+            let width = store.singleWindowMaxWidth
+            store.singleWindowMaxWidth = 2000
+            render(
+                SettingsView(store: store, health: health, section: .general),
+                size: CGSize(width: 980, height: 1500), appearance: appearance,
+                to: dir.appendingPathComponent("settings-general-tall-\(tag).png")
+            )
+            store.singleWindowMaxWidth = width
             // Tall enough to show the whole Workspaces pane, inspector and all.
             render(
                 SettingsView(store: store, health: health, section: .workspaces),

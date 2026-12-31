@@ -23,6 +23,8 @@ public struct GeneralConfig: Sendable, Equatable {
     /// How far each window in a stack is inset from the one behind it, so the
     /// pile is visible rather than looking like one window. 0 = flat.
     public var stackOffset: Double
+    /// `TilingConfig.loneMaxWidth`; 0 lets a single window fill the screen.
+    public var singleWindowMaxWidth: Double
     /// Whether to ask GitHub, once a day, if a newer weft has been released.
     ///
     /// weft installs from a curl script or a clone, so nothing else will ever
@@ -90,6 +92,7 @@ public struct GeneralConfig: Sendable, Equatable {
     public init(
         innerGap: Double = 8,
         stackOffset: Double = 8,
+        singleWindowMaxWidth: Double = 0,
         manageMenubarApps: Bool = false,
         checkForUpdates: Bool = true,
         outerGap: TilingConfig.OuterGap = TilingConfig.OuterGap(top: 8, bottom: 8, left: 8, right: 8),
@@ -108,6 +111,7 @@ public struct GeneralConfig: Sendable, Equatable {
     ) {
         self.innerGap = innerGap
         self.stackOffset = stackOffset
+        self.singleWindowMaxWidth = singleWindowMaxWidth
         self.manageMenubarApps = manageMenubarApps
         self.checkForUpdates = checkForUpdates
         self.outerGap = outerGap
@@ -126,7 +130,9 @@ public struct GeneralConfig: Sendable, Equatable {
     }
 
     public func asTilingConfig() -> TilingConfig {
-        TilingConfig(innerGap: innerGap, outerGap: outerGap, stackOffset: stackOffset)
+        TilingConfig(
+            innerGap: innerGap, outerGap: outerGap, stackOffset: stackOffset, loneMaxWidth: singleWindowMaxWidth
+        )
     }
 }
 
@@ -445,6 +451,11 @@ public func loadConfig(_ input: String) throws -> ValidatedConfig {
                     throw err(path, "expected non-negative int")
                 }
                 general.stackOffset = Double(n)
+            case "single-window-max-width":
+                guard case .int(let n) = v, n == 0 || n >= 400 else {
+                    throw err(path, "expected a width in points, 400 or more (0 fills the screen)")
+                }
+                general.singleWindowMaxWidth = Double(n)
             case "check-for-updates":
                 guard case .bool(let b) = v else { throw err(path, "expected bool") }
                 general.checkForUpdates = b

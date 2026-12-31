@@ -96,6 +96,8 @@ final class ConfigStore: ObservableObject {
     @Published var innerGap = 8
     /// How far each stacked window peeks out from the one in front of it.
     @Published var stackOffset = 8
+    /// 0: a single window fills the screen.
+    @Published var singleWindowMaxWidth = 0
     @Published var outerTop = 8
     @Published var outerBottom = 8
     @Published var outerLeft = 8
@@ -216,6 +218,7 @@ final class ConfigStore: ObservableObject {
         let g = document.firstIndex(ofHeader: "[general]").map { document.sections[$0] }
         innerGap = g?.int("inner-gap") ?? 8
         stackOffset = g?.int("stack-offset") ?? 8
+        singleWindowMaxWidth = g?.int("single-window-max-width") ?? 0
         if let o = TomlValue.sides(g?.rawValue("outer-gap")) {
             outerTop = o.top; outerBottom = o.bottom; outerLeft = o.left; outerRight = o.right
         }
@@ -420,6 +423,7 @@ final class ConfigStore: ObservableObject {
         var s = document.sections[i]
         s.set("inner-gap", int: innerGap)
         s.set("stack-offset", int: stackOffset, default: 8)
+        s.set("single-window-max-width", int: singleWindowMaxWidth, default: 0)
         s.setRaw("outer-gap", TomlValue.sidesLiteral(
             top: outerTop, bottom: outerBottom, left: outerLeft, right: outerRight))
         s.set("default-layout", string: defaultLayout)
