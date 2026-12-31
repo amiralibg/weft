@@ -183,6 +183,8 @@ public final class AXApplier: @unchecked Sendable {
         /// AX subrole is a dialog, a sheet, a popover, a system panel —
         /// anything that is not `AXStandardWindow`.
         case subrole
+        /// In the Dock. True only for now, so never an answer to keep.
+        case minimized
         /// The app refuses to resize this window. A fixed-size window cannot
         /// take a tile: it keeps its own size, sits in the middle of a slot
         /// the layout reserved for it, and pushes every real window aside for
@@ -246,6 +248,11 @@ public final class AXApplier: @unchecked Sendable {
                 el, kAXSubroleAttribute as CFString, &value
             ) == .success, let subrole = value as? String else { return nil }
             guard subrole == (kAXStandardWindowSubrole as String) else {
+                // Every window in the Dock says it is a dialog.
+                var minimized: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXMinimizedAttribute as CFString, &minimized) == .success,
+                   (minimized as? NSNumber)?.boolValue == true
+                { return .failure(.minimized) }
                 return .failure(.subrole)
             }
             // A window the app will not let us resize cannot hold a tile.

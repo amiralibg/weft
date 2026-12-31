@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SkyLightShim
 import WeftCore
@@ -63,7 +64,10 @@ public final class ServerEventSource: @unchecked Sendable {
         _ = SLSRequestNotificationsForWindows(WorldReader.cid, list, Int32(list.count))
     }
 
+    fileprivate static let movedType = Kind.moved.rawValue
+
     fileprivate enum Kind: UInt32, CaseIterable {
+        case moved = 806
         case orderedIn = 815
         case orderedOut = 816
         case joinedDesktop = 1325
@@ -75,11 +79,11 @@ public final class ServerEventSource: @unchecked Sendable {
     static func decode(type: UInt32, bytes: UnsafeRawBufferPointer) -> ServerEvent? {
         guard let kind = Kind(rawValue: type) else { return nil }
         switch kind {
-        case .orderedIn, .orderedOut:
+        case .orderedIn, .orderedOut, .moved:
             guard bytes.count >= 4 else { return nil }
             let wid = bytes.loadUnaligned(as: UInt32.self)
             guard wid != 0 else { return nil }
-            return kind == .orderedIn ? .orderedIn(wid) : .orderedOut(wid)
+            return kind == .moved ? .moved(wid) : kind == .orderedIn ? .orderedIn(wid) : .orderedOut(wid)
         case .joinedDesktop, .leftDesktop:
             guard bytes.count >= 12 else { return nil }
             let desktop = bytes.loadUnaligned(as: UInt64.self)
@@ -101,6 +105,8 @@ private let serverSink = ServerSink()
 private func serverCallback(
     _ type: UInt32, _ data: UnsafeMutableRawPointer?, _ length: Int, _ context: UnsafeMutableRawPointer?, _ cid: Int32
 ) {
+    // Every step of every glide is a move; none of those is worth passing on.
+    if type == ServerEventSource.movedType, NSEvent.pressedMouseButtons & 1 == 0 { return }
     guard let data, length > 0,
           let event = ServerEventSource.decode(type: type, bytes: UnsafeRawBufferPointer(start: data, count: length))
     else { return }

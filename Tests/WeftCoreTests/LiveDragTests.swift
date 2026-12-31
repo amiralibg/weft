@@ -95,6 +95,16 @@ private func three() -> LiveDrag {
     #expect(two.spot == .tile(2, .side(.east)))
 }
 
+/// 3 has moved into 1's old place; going back there means going back.
+@Test func draggedBackToWhereItStartedItGoesBack() {
+    var d = three()
+    _ = d.moved(x: 1000, y: 400, at: 0)
+    _ = d.settle(at: 0.2)
+    _ = d.moved(x: 200, y: 60, at: 0.4)
+    let back = d.settle(at: 0.6)
+    #expect(back && d.spot == .home && d.shown == d.start)
+}
+
 @Test func offTheDesktopEverythingGoesHome() {
     var d = three()
     _ = d.moved(x: 1000, y: 400, at: 0)

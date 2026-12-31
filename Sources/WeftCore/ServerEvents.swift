@@ -14,6 +14,9 @@ public enum ServerEvent: Sendable, Equatable {
     /// Off screen: closed but kept by its app, hidden, or on a desktop that
     /// stopped showing.
     case orderedOut(WindowID)
+    /// Moved while the mouse button was down: by a hand, or making room for
+    /// one. Moves are not reported otherwise; weft makes most of them itself.
+    case moved(WindowID)
 }
 
 /// Whether the event stream has earned the engine's reliance on it.

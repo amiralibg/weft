@@ -28,6 +28,8 @@ public struct LiveDrag: Sendable, Equatable {
     /// The layout on screen, the carried window's room included.
     public private(set) var shown: Tree
     public private(set) var frames: [WindowID: Frame]
+    /// Its place when the drag began.
+    private let home: Frame?
     private var candidate = Spot.home
     private var since = 0.0
     private var pointer: (x: Double, y: Double)?
@@ -51,6 +53,7 @@ public struct LiveDrag: Sendable, Equatable {
         self.config = config
         shown = tree
         frames = layout(tree, in: area, config: config)
+        home = frames[window]
     }
 
     public static func == (a: LiveDrag, b: LiveDrag) -> Bool {
@@ -122,6 +125,8 @@ public struct LiveDrag: Sendable, Equatable {
     private func spot(atX x: Double, y: Double) -> Spot {
         // Over the room already made for it: nothing to change.
         if let landing, landing.contains(x: x, y: y) { return spot }
+        // Back where it started from is back, whichever window has moved in.
+        if let home, home.contains(x: x, y: y) { return .home }
         guard x >= area.x - Self.edge, x <= area.x + area.width + Self.edge,
               y >= area.y - Self.edge, y <= area.y + area.height + Self.edge
         else { return .home }

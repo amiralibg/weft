@@ -2534,3 +2534,21 @@ of text gets, and one number is then right for a laptop, which it leaves
 filled, and the display beside it. Off by default. A stack counts as one
 window, zoom still fills, and a window that will not go so narrow keeps its own
 width.
+
+## 40. What driving it by hand found — 2026-12-31
+
+The whole of §33 to §39, run on a live desktop with real mouse and key events
+before 0.9.28.
+
+- **A drag could go unseen**, once in ten: the first after a restart, before the
+  app had accepted weft's request to hear about its windows, and a sweep then
+  put the window back in its tile mid-drag. Moves with the button down now come
+  from the WindowServer too, and a sweep lays nothing out until it is up.
+- **Dragged back to where it started, a window did not go back**: another had
+  moved into its place and was taken for the target. The place a drag began is
+  always the way back.
+- **A window in the Dock says it is a dialog.** weft kept that answer, so it
+  came back floating and was missing from the switcher. Being in the Dock is
+  now its own answer, and never kept.
+- **A switch began by asking every running app whether it was hidden**, 17 ms of
+  it, for a check made after the switch. It is asked after.

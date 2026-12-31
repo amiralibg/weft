@@ -47,6 +47,8 @@ final class Daemon: @unchecked Sendable {
     /// Windows reported off screen, waiting out `orderedOutSettle`.
     private var orderedOut: Set<WindowID> = []
     private var pendingOrderedOut: DispatchWorkItem?
+    /// A sweep's layout is waiting for the mouse button to come up.
+    private var waitingForRelease = false
     /// The 0.9.21 park ledger, read once at startup to bring back anything an
     /// older weft left off screen. weft no longer parks; the ledger goes in
     /// the release after this one (NATIVE.md, "Persistence").
@@ -1420,6 +1422,7 @@ final class Daemon: @unchecked Sendable {
         }
         var freshlyClassified: [WindowID: Bool] = [:]
         var freshUnbindable: [WindowID: Date] = [:]
+        var minimizedNow: Set<WindowID> = []
         // One fan-out for the whole sweep. Asking window by window meant a
         // cold start walked every app in series before anything was tiled.
         let tClassify0 = Date()
@@ -1436,6 +1439,10 @@ final class Daemon: @unchecked Sendable {
                 switch verdict {
                 case .success:
                     freshlyClassified[w.id] = true
+                case .failure(.minimized):
+                    // Kept, "a dialog" outlived the Dock: the window came back
+                    // floating, and was missing from the switcher.
+                    minimizedNow.insert(w.id)
                 case .failure(let why):
                     freshlyClassified[w.id] = false
                     if !wasNegative.contains(w.id) {
@@ -1639,6 +1646,9 @@ final class Daemon: @unchecked Sendable {
                     fileLoose(w)
                     continue
                 }
+                // In the Dock on a desktop that is not showing: no tile, and no
+                // verdict, so that it is waited for when it comes out.
+                if minimizedNow.contains(w.id) { continue }
                 // A scratchpad's window: never tiled, moved by no rule, and
                 // while put away a member of no desktop, or going there would
                 // focus it and bring it back.
@@ -2078,10 +2088,35 @@ final class Daemon: @unchecked Sendable {
             return lastWrittenLayouts
         }
         let todo = desktopsToLayOut(showing: showing, computed: computed, lastWritten: written, bound: applier.isBound)
+        // Not while the mouse button is down: a window in the hand is not where
+        // its layout says, and would be pulled out of it. Once it is up.
+        if NSEvent.pressedMouseButtons & 1 != 0, !todo.isEmpty {
+            layOutAfterRelease()
+            return
+        }
         let live = draggedLock.withLock { liveDesktop }
         for sid in todo where sid != live {
             applySpaceLayout(sid, raiseFocus: sid == focused && showing.contains(sid))
             lazyLock.withLock { lastWrittenLayouts[sid] = computed[sid] }
+        }
+    }
+
+    /// Sweep again when the mouse button comes up. Nothing announces that, so
+    /// look every tenth of a second; it ends with the press.
+    private func layOutAfterRelease() {
+        func look() {
+            syncQueue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self else { return }
+                if NSEvent.pressedMouseButtons & 1 != 0 { return look() }
+                waitingForRelease = false
+                syncFromSnapshot()
+            }
+        }
+        // A sweep can be on the command queue; the flag is this one's.
+        syncQueue.async { [weak self] in
+            guard let self, !waitingForRelease else { return }
+            waitingForRelease = true
+            look()
         }
     }
 
@@ -2865,6 +2900,13 @@ final class Daemon: @unchecked Sendable {
         case .orderedIn(let wid):
             orderedOut.remove(wid)
             newWindow(wid)
+        case .moved(let wid):
+            // The app says so too, once it has accepted weft's request; a
+            // drag begun before that would go unseen.
+            guard titleDrag == nil, !draggedLock.withLock({ weftDragging }),
+                  let frame = WorldReader.frame(of: wid), !applier.isEcho(wid: wid, frame: frame)
+            else { return }
+            _ = followTitleDrag(wid, at: frame)
         case .orderedOut(let wid):
             orderedOut.insert(wid)
             pendingOrderedOut?.cancel()
@@ -4217,9 +4259,6 @@ final class Daemon: @unchecked Sendable {
             let tBefore = Trace.start("switch.prepare")
             let sp = readSpaces()
             let members = sp.workspace(on: to)?.members ?? []
-            let hiddenApps = Set(NSWorkspace.shared.runningApplications.filter(\.isHidden).map(\.processIdentifier))
-            let pids = allPids()
-            let expectShown = members.filter { pids[$0].map { !hiddenApps.contains($0) } ?? false }
             let onScreenBefore = WorldReader.onScreenWindowIDs()
             let expectHidden = (sp.workspace(on: from)?.members ?? []).filter { onScreenBefore.contains($0) }
             tBefore.end()
@@ -4231,7 +4270,13 @@ final class Daemon: @unchecked Sendable {
                 return switchDesktop(display: display, from: SpaceControl.currentSpaceByDisplay()[display] ?? from, to: to)
             }
             let start = Date()
+            let pids = allPids()
             syncQueue.async { [weak self] in
+                // Asked after the switch: only this check needs it, and asking
+                // every running app is most of what weft did before one.
+                let expectShown = members.filter { wid in
+                    pids[wid].map { NSRunningApplication(processIdentifier: $0)?.isHidden == false } ?? false
+                }
                 let check = NativeBridge.awaitSwitch(
                     display, to: to, expectShown: expectShown, expectHidden: expectHidden, since: start, quorum: .any
                 )
@@ -4680,6 +4725,7 @@ final class Daemon: @unchecked Sendable {
     private static func reason(_ why: AXApplier.NotTileable) -> String {
         switch why {
         case .subrole: return "it is a dialog or panel, not a window"
+        case .minimized: return "it is in the Dock"
         case .fixedSize: return "the app will not let it be resized"
         case .panelChrome: return "it is a small window with no title-bar buttons (a popup)"
         case .modal: return "it is a modal dialog (a sign-in or passkey prompt)"
