@@ -266,6 +266,10 @@ public enum ActionCatalog {
         // Layout
         fixed("balance", .layout, "equal.square", "Even out the windows",
               "Make every split on this workspace equal.", command: "balance", phrase: "even out the windows"),
+        fixed("undo", .layout, "arrow.uturn.backward", "Undo the last layout change",
+              "Take back a move, a resize, a stack or a drag on this workspace.", command: "undo", phrase: "undo the last layout change"),
+        fixed("redo", .layout, "arrow.uturn.forward", "Redo the layout change",
+              "Put back what undo took away.", command: "redo", phrase: "redo the layout change"),
         fixed("refresh", .layout, "arrow.triangle.2.circlepath", "Refresh the layout",
               "Put every window back in its tile, after something knocked the layout out of shape.",
               command: "refresh", phrase: "refresh the layout"),

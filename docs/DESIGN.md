@@ -2419,3 +2419,24 @@ and filed on a desktop that is showing has given up its tile (`closedButKept`).
   only once it is proven, and the first glide's first step is the proof.
 - The menu bar set its title and a new icon every 5 s with nothing changed, and
   AppKit redrew it on each display: most of weft's idle CPU with two of them.
+
+## 35. Undo and redo — 2026-12-31
+
+`undo` and `redo` step through the changes the user made to one desktop's
+layout, by key or by mouse (`LayoutHistory`, 50 steps, this launch only).
+
+**The arrangement is undone, not the windows.** An old tree names windows that
+may have closed and lacks ones opened since, so it is never put back as it was:
+`Tree.rearranged(like:)` arranges today's windows as it did. A closed window is
+left out; a new one stays beside the neighbour it has now, at the share it has
+now, and beside an old stack rather than behind its front member. A step that
+would change nothing any more is passed over, so a press is never wasted.
+
+**What is an edit.** Every `setLayout` that carries out a key or a gesture calls
+`noteEdit`; sweeps never do, so windows opening and closing are not steps.
+Focus, zoom and the front member of a stack are not edits either. A drag is one
+step, and so is a resize key held or pressed again within a second.
+
+**Not covered.** Sending a window to another desktop or display: that is
+macOS's membership, not weft's layout. Floating a window is noted, so tiling it
+again and pressing undo returns it to the slot it left.

@@ -184,6 +184,10 @@ final class CheatsheetModel: ObservableObject {
             return ("Layout", "Next window opens \(words.count > 1 ? words[1] : "split")")
         case "balance":
             return ("Layout", "Even out every split on this space")
+        case "undo":
+            return ("Layout", "Undo the last change to the layout")
+        case "redo":
+            return ("Layout", "Put back the change undo took away")
         case "stack":
             return ("Stacks", stackSummary(words))
         case "resize" where words.count >= 3:

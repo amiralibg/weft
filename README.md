@@ -62,6 +62,9 @@ ships them, and System Integrity Protection left exactly as it is.
   back to its tile, unless you drop it on another display, where it joins that
   display's desktop. An app that keeps moving its own window out of its tile
   is put back a few times and then left alone, instead of fought for ever.
+- **Undo and redo** (`⌥Z` / `⌥⇧Z`, or the menu) — take back a move, a resize, a
+  stack or a mouse drag, up to 50 steps on each desktop. Windows opened since
+  stay beside their neighbour, and ones closed since are left out.
 - **Refresh Layout** (`⌥⇧0`, or the menu) — every window back in its tile after
   something knocked the layout out of shape; `refresh reset` (⌥ in the menu)
   also evens out every split.
@@ -297,6 +300,7 @@ QWERTY, Colemak and Dvorak.
 | `⌥V` / `⌥⇧V` | Next window splits vertically / horizontally |
 | `⌥\` | Flip the split under the focused window |
 | `⌥B` | Even out every split on this space |
+| `⌥Z` / `⌥⇧Z` | Undo / redo the last change to the layout |
 | `⌥⇧P` | Keep the window on every workspace; again to put it back |
 | `⌥W` `⌥N` `⌥P` `⌥U` | Stack: wrap / next / prev / unstack (`⌥]` `⌥[` work too) |
 | `⌥⇧W` | Every window on this workspace in one stack, and back |
@@ -386,6 +390,7 @@ is `west`, `east`, `north` or `south`. A display is one of those, `next`,
 | `window toggle zoom-fullscreen` | Fill the workspace with the window; again to restore |
 | `float` / `float on` / `float off` | Float the window, or put it back in the tiling |
 | `balance` | Even out every split on the workspace |
+| `undo` / `redo` | Take back the last change to this workspace's layout, or put it back |
 | `stack toggle` / `next` / `prev` / `unstack` / `all` | Stacks: several windows in one slot |
 | `stack move <direction>` / `stack split <direction>` | Join the stack that way / pull that window in |
 | `space focus <name or number>` | Go to a desktop (`next`, `prev`, `recent`) |

@@ -33,6 +33,10 @@ public enum Command: Sendable, Equatable {
     /// allowed to keep out of their slot included. `reset` also evens out
     /// every split and leaves zoom-fullscreen (Shuttle's `refresh reset`).
     case refresh(reset: Bool)
+    /// Take back the last change the user made to this desktop's arrangement,
+    /// by key or by mouse, and put it back again (LayoutHistory.swift).
+    case undo
+    case redo
     // Stack containers (M3).
     case stack(StackCommand)
     // Native spaces (M4).
@@ -285,6 +289,9 @@ extension Command {
             case 2 where parts[1] == "reset": return .refresh(reset: true)
             default: throw CommandParseError.badArgs(input)
             }
+        case "undo", "redo":
+            guard parts.count == 1 else { throw CommandParseError.badArgs(input) }
+            return parts[0] == "undo" ? .undo : .redo
         case "space":
             guard parts.count >= 3 else { throw CommandParseError.badArgs(input) }
             switch parts[1] {

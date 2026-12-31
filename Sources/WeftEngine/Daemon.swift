@@ -97,6 +97,8 @@ final class Daemon: @unchecked Sendable {
         var isFloating: Bool
         /// The border being dragged, when this is a bare border drag.
         var divider: Divider?
+        /// Everything this gesture changes is one step to undo.
+        let run = LayoutHistory.Run(id: "drag \(DispatchTime.now().uptimeNanoseconds)", gap: .infinity)
         /// Motion seen since the last resize step was emitted.
         ///
         /// A tiled resize is quantised — it only fires past a threshold — and
@@ -587,7 +589,7 @@ final class Daemon: @unchecked Sendable {
                 guard abs(delta) > 0.01 else { currentDrag = drag; return }
                 drag.movedGeometry = true
                 currentDrag = drag
-                dragDivider(d, by: delta)
+                dragDivider(d, by: delta, run: drag.run)
                 return
             }
             // Floating drags are measured from where the gesture *started*,
@@ -643,13 +645,13 @@ final class Daemon: @unchecked Sendable {
                     if abs(drag.pendingX) >= Self.resizeStep {
                         let amount = drag.pendingX
                         drag.movedGeometry = true
-                        dragResize(amount > 0 ? .right : .left, by: abs(amount))
+                        dragResize(amount > 0 ? .right : .left, by: abs(amount), run: drag.run)
                         drag.pendingX = 0
                     }
                     if abs(drag.pendingY) >= Self.resizeStep {
                         let amount = drag.pendingY
                         drag.movedGeometry = true
-                        dragResize(amount > 0 ? .down : .up, by: abs(amount))
+                        dragResize(amount > 0 ? .down : .up, by: abs(amount), run: drag.run)
                         drag.pendingY = 0
                     }
                 }
@@ -688,7 +690,9 @@ final class Daemon: @unchecked Sendable {
                         guard let sid = self.currentSID() else { return }
                         switch sp.layout(on: sid) {
                         case .tiling(let t):
-                            sp.setLayout(.tiling(t.swapping(drag.windowID, target.wid)), on: sid)
+                            let next = t.swapping(drag.windowID, target.wid)
+                            sp.setLayout(.tiling(next), on: sid)
+                            noteEdit(on: sid, from: t, to: next)
                         case .float, nil:
                             break
                         }
@@ -709,7 +713,9 @@ final class Daemon: @unchecked Sendable {
         if let drop = drag.drop {
             updateSpaces { s in
                 if case .tiling(let t)? = s.layout(on: sid) {
-                    s.setLayout(.tiling(t.dropping(drag.windowID, onto: drop.target, zone: drop.zone)), on: sid)
+                    let next = t.dropping(drag.windowID, onto: drop.target, zone: drop.zone)
+                    s.setLayout(.tiling(next), on: sid)
+                    noteEdit(on: sid, from: t, to: next)
                 }
             }
             scheduleLayoutSave()
@@ -745,7 +751,7 @@ final class Daemon: @unchecked Sendable {
     /// is either pure (the ratio edit) or coalesced (the frame writes), so a
     /// 120 Hz drag costs 120 tree edits and however many frame writes the two
     /// apps involved can actually absorb.
-    private func dragDivider(_ d: Divider, by delta: Double) {
+    private func dragDivider(_ d: Divider, by delta: Double, run: LayoutHistory.Run) {
         let frames: [WindowID: Frame]? = core.sync {
             guard let sid = self.spaces.currentSpace,
                   case .tiling(let tree)? = self.spaces.layout(on: sid)
@@ -759,6 +765,7 @@ final class Daemon: @unchecked Sendable {
             )
             guard next != tree else { return nil }
             self.spaces.setLayout(.tiling(next), on: sid)
+            self.noteEdit(on: sid, from: tree, to: next, run: run)
             return WeftCore.layout(next, in: screen, config: config)
         }
         guard let frames else { return }
@@ -2192,6 +2199,7 @@ final class Daemon: @unchecked Sendable {
                     )
                     if next != tree {
                         updateSpaces { $0.setLayout(.tiling(next), on: sid) }
+                        noteEdit(on: sid, from: tree, to: next)
                         scheduleLayoutSave()
                     }
                 }
@@ -2972,6 +2980,11 @@ final class Daemon: @unchecked Sendable {
                 // shows with the windows it floated among.
                 self.updateSpaces { sp in
                     if let id = holder ?? home.flatMap({ sp.active[$0] }) {
+                        // Tiled again, it opens beside the focused window; undo
+                        // puts it back in the slot it left.
+                        if let home, case .tiling(let tree)? = sp.workspaces[id]?.layout {
+                            self.noteEdit(on: home, from: tree, to: tree.removing(wid))
+                        }
                         sp.file(wid, in: id, laidOut: false)
                     }
                 }
@@ -3180,6 +3193,9 @@ final class Daemon: @unchecked Sendable {
         if case .refresh(let reset) = command {
             return refresh(reset: reset)
         }
+        if command == .undo || command == .redo {
+            return stepHistory(command)
+        }
         if case .moveWindowToDisplay(let target, let follow) = command {
             return handleMoveWindowToDisplay(target, follow: follow)
         }
@@ -3265,7 +3281,7 @@ final class Daemon: @unchecked Sendable {
     /// Reduce one command against the current space and commit the new layout
     /// state. Writes nothing to the screen — the caller decides whether the
     /// frames go out immediately (a keybind) or through the drag coalescer.
-    private func reduceOnCore(_ command: Command) -> ReduceOutcome {
+    private func reduceOnCore(_ command: Command, run: LayoutHistory.Run? = nil) -> ReduceOutcome {
         dispatchPrecondition(condition: .notOnQueue(core))
         let mutations: [Mutation] = core.sync {
             let sid = self.spaces.currentSpace
@@ -3275,7 +3291,16 @@ final class Daemon: @unchecked Sendable {
             case .tiling(let tree):
                 let cur = State(tree: tree, screen: uScreen, config: tile)
                 let (n, m) = Reducer.reduce(cur, command)
-                if let sid { self.spaces.setLayout(.tiling(n.tree), on: sid) }
+                if let sid {
+                    self.spaces.setLayout(.tiling(n.tree), on: sid)
+                    // A resize key held down, or pressed a few times on the
+                    // way to the right size, is one step.
+                    var run = run
+                    if run == nil, case .resize = command {
+                        run = LayoutHistory.Run(id: "resize \(tree.focus ?? 0)", gap: 1)
+                    }
+                    self.noteEdit(on: sid, from: tree, to: n.tree, run: run)
+                }
                 return m
             case .float(let fl):
                 // Live SLS frames, not `remembered`: the user has been moving
@@ -3307,10 +3332,60 @@ final class Daemon: @unchecked Sendable {
     /// per mouse event meant a core round trip, an uncoalesced AX write, a
     /// zone rebuild and a bus event — which forks sketchybar — a hundred
     /// times a second, and the drag fell behind the cursor and stayed behind.
-    private func dragResize(_ dir: ResizeDirection, by amount: Double) {
-        let outcome = reduceOnCore(.resize(dir, amount))
+    private func dragResize(_ dir: ResizeDirection, by amount: Double, run: LayoutHistory.Run) {
+        let outcome = reduceOnCore(.resize(dir, amount), run: run)
         guard !outcome.frames.isEmpty else { return }
         applyFramesCoalesced(outcome.frames)
+    }
+
+    // MARK: - Undo and redo
+
+    /// What the user has changed on each desktop, for `undo` and `redo`. For
+    /// this launch only: a restart keeps the layout, not the way to it.
+    /// Core-owned, like `spaces`.
+    private var histories: [SpaceID: LayoutHistory] = [:]
+
+    /// Note a change the user made to a desktop's arrangement (`to` nil: it is
+    /// not tiled any more). Called beside every `setLayout` that carries out a
+    /// key or a gesture, and never by a sweep: windows opening and closing are
+    /// not edits. From any queue, and from inside `updateSpaces`.
+    private func noteEdit(on sid: SpaceID, from: Tree, to: Tree?, run: LayoutHistory.Run? = nil) {
+        let now = ProcessInfo.processInfo.systemUptime
+        func note() {
+            histories[sid, default: LayoutHistory()].record(from: from, to: to, run: run, at: now)
+        }
+        if isOnCore() { note() } else { core.sync { note() } }
+    }
+
+    private func stepHistory(_ command: Command) -> IPCResponse {
+        let verb = command == .undo ? "undo" : "redo"
+        enum Step { case done(SpaceID), refused(String) }
+        let step: Step = core.sync {
+            guard let sid = self.spaces.currentSpace, let layout = self.spaces.layout(on: sid) else {
+                return .refused("this display is not showing a desktop weft tiles")
+            }
+            guard case .tiling(let tree) = layout else {
+                return .refused("the windows float on this desktop; there is no layout to \(verb)")
+            }
+            // Desktops that are gone took their history with them.
+            self.histories = self.histories.filter { self.spaces.active[$0.key] != nil }
+            var history = self.histories[sid] ?? LayoutHistory()
+            let next = command == .undo ? history.undo(from: tree) : history.redo(from: tree)
+            self.histories[sid] = history
+            guard let next else { return .refused("nothing to \(verb) on this desktop") }
+            self.spaces.setLayout(.tiling(next), on: sid)
+            return .done(sid)
+        }
+        switch step {
+        case .refused(let why):
+            return IPCResponse(ok: false, error: why)
+        case .done(let sid):
+            applySpaceLayout(sid, raiseFocus: true)
+            refreshDividerZones()
+            scheduleLayoutSave()
+            bus.emit(stateChangedEvent())
+            return IPCResponse(ok: true, output: command == .undo ? "undone" : "redone")
+        }
     }
 
     // MARK: - Spaces (M4)
@@ -3381,6 +3456,11 @@ final class Daemon: @unchecked Sendable {
             syncFromSnapshot()
             updateSpaces { sp in
                 guard let id = sp.active[sid] else { return }
+                // Coming back from float builds a plain row of windows; undo
+                // then has the arrangement they were in before.
+                if targetKind == .float, case .tiling(let tree)? = sp.layout(on: sid) {
+                    noteEdit(on: sid, from: tree, to: nil)
+                }
                 convertLayout(&sp, workspace: id, to: targetKind)
                 // Remember that this was asked for, not derived. Without the
                 // record the next config reload, the next time the workspace
@@ -4820,10 +4900,11 @@ final class Daemon: @unchecked Sendable {
         if reset {
             updateSpaces { s in
                 for sid in showing {
-                    if case .tiling(var t)? = s.layout(on: sid) {
-                        t = t.balanced()
+                    if case .tiling(let was)? = s.layout(on: sid) {
+                        var t = was.balanced()
                         t.fullscreen = nil
                         s.setLayout(.tiling(t), on: sid)
+                        noteEdit(on: sid, from: was, to: t)
                     }
                 }
             }

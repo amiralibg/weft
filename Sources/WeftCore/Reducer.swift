@@ -115,7 +115,7 @@ public enum Reducer {
             // every layout kind, not a tree edit.
             return (state, [])
         case .space, .focusDisplay, .moveWindowToDisplay, .spread, .refresh,
-             .appToggle, .exec:
+             .undo, .redo, .appToggle, .exec:
             // Daemon-level verbs: multi-space topology and privileged calls.
             // The daemon intercepts them before reduce; reaching here is a
             // programming error, and no-op is the safe response.
@@ -202,7 +202,7 @@ public enum Reducer {
             guard let id else { return (fl, []) }
             next = fl.focusing(id)
         case .move, .swap, .resize, .split, .insertion, .balance,
-             .stack, .space, .focusDisplay, .moveWindowToDisplay, .spread, .refresh,
+             .stack, .space, .focusDisplay, .moveWindowToDisplay, .spread, .refresh, .undo, .redo,
              .appToggle, .exec, .query,
              .toggleFullscreen, .toggleSplit, .float:
             return (fl, [])

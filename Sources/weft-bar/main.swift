@@ -546,6 +546,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         menu.addItem(floatWindowItem)
 
+        for (title, action, symbol) in [
+            ("Undo Layout Change", #selector(undoLayout), "arrow.uturn.backward"),
+            ("Redo Layout Change", #selector(redoLayout), "arrow.uturn.forward"),
+        ] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+
         // Shuttle's Refresh Layout: every window back in its tile, for when
         // something has knocked the layout out of shape. ⌥ for the reset that
         // also evens out the splits.
@@ -660,6 +670,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func setLayoutBSP() { send("space layout bsp") }
     @objc private func setLayoutFloat() { send("space layout float") }
     @objc private func toggleFloatWindow() { send("float toggle") }
+    @objc private func undoLayout() { sendAndReport("undo") }
+    @objc private func redoLayout() { sendAndReport("redo") }
     @objc private func refreshLayout() { sendAndReport("refresh") }
     @objc private func resetLayout() { sendAndReport("refresh reset") }
 
