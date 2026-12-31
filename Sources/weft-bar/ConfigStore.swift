@@ -108,6 +108,7 @@ final class ConfigStore: ObservableObject {
     @Published var defaultLayout = "bsp"
     @Published var mouseModifier = "alt"
     @Published var mouseBorderResize = true
+    @Published var dragToRearrange = true
     @Published var mouseFollowsFocus = true
     @Published var focusFollowsMouse = false
     /// Whether a rule's `space = "…"` also switches to that workspace. The
@@ -225,6 +226,7 @@ final class ConfigStore: ObservableObject {
         defaultLayout = g?.string("default-layout") ?? "bsp"
         mouseModifier = g?.string("mouse-modifier") ?? "alt"
         mouseBorderResize = g?.bool("mouse-border-resize") ?? true
+        dragToRearrange = g?.bool("drag-to-rearrange") ?? true
         mouseFollowsFocus = g?.bool("mouse-follows-focus") ?? true
         focusFollowsMouse = g?.bool("focus-follows-mouse") ?? false
         followSpaceRules = g?.bool("follow-space-rules") ?? true
@@ -423,6 +425,7 @@ final class ConfigStore: ObservableObject {
         s.set("default-layout", string: defaultLayout)
         s.set("mouse-modifier", string: mouseModifier, default: "alt")
         s.set("mouse-border-resize", bool: mouseBorderResize, default: true)
+        s.set("drag-to-rearrange", bool: dragToRearrange, default: true)
         s.set("mouse-follows-focus", bool: mouseFollowsFocus, default: true)
         s.set("focus-follows-mouse", bool: focusFollowsMouse, default: false)
         // Retired in 0.9.15: one workspace model, so these two only ever

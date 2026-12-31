@@ -114,10 +114,10 @@ final class Daemon: @unchecked Sendable {
         /// moved nothing has nothing to flush and nothing to announce.
         var movedGeometry = false
         /// A tiled window being carried with the modifier held: it follows
-        /// the pointer, and the tile under the pointer shows where it lands.
+        /// the pointer, and the other windows make room for it.
         var carrying = false
-        /// Where it would land if released now.
-        var drop: (target: WindowID, zone: DropZone)?
+        /// What they show, and the desktop they are on.
+        var live: (drag: LiveDrag, sid: SpaceID)?
     }
     private let dropPreview = DropPreview()
     /// Points a carried tile must travel before it lifts out of its slot, so
@@ -535,6 +535,14 @@ final class Daemon: @unchecked Sendable {
     private func processMouseGesture(_ gesture: MouseGesture) {
         switch gesture {
         case .down(let button, let location):
+            // A press with a carry still on the books: its release was lost
+            // (the tap was disabled meanwhile). Put that desktop back first.
+            if let lost = currentDrag?.live {
+                currentDrag = nil
+                var drag = lost.drag
+                _ = drag.cancel()
+                finishLiveDrag(drag, on: lost.sid)
+            }
             if button == .border {
                 // The tap already decided this press is on a border; find
                 // which one, and start dragging it. Focus is deliberately NOT
@@ -621,13 +629,12 @@ final class Daemon: @unchecked Sendable {
                         frames: [drag.windowID: Frame(x: f.x + totalX, y: f.y + totalY, width: f.width, height: f.height)],
                         pids: allPids()
                     )
-                    if let (target, frame) = tileUnder(location, sameDesktopAs: drag.windowID) {
-                        let zone = DropZone.at(x: Double(location.x), y: Double(location.y), in: frame)
-                        drag.drop = (target, zone)
-                        dropPreview.show(zone.preview(in: frame))
-                    } else {
-                        drag.drop = nil
-                        dropPreview.hide()
+                    if drag.live == nil { drag.live = beginLiveDrag(drag.windowID).map { ($0.0, $0.1) } }
+                    if var live = drag.live {
+                        let now = ProcessInfo.processInfo.systemUptime
+                        if live.drag.moved(x: Double(location.x), y: Double(location.y), at: now) { showLiveDrag(live.drag) }
+                        drag.live = live
+                        if live.drag.isWaiting { settleCarryLater(drag.run) }
                     }
                 }
             } else if button == .right {
@@ -705,42 +712,129 @@ final class Daemon: @unchecked Sendable {
         }
     }
 
-    /// The carried tile was let go: drop it where the preview said, or put
-    /// it back. Either way the windows glide into their slots.
+    /// The carried tile was let go: what was shown becomes the layout.
     private func finishCarry(_ drag: DragState) {
-        let sp = readSpaces()
-        guard let sid = showingDesktop(holding: drag.windowID, in: sp) else { return }
-        if let drop = drag.drop {
-            updateSpaces { s in
-                if case .tiling(let t)? = s.layout(on: sid) {
-                    let next = t.dropping(drag.windowID, onto: drop.target, zone: drop.zone)
-                    s.setLayout(.tiling(next), on: sid)
-                    noteEdit(on: sid, from: t, to: next)
-                }
-            }
-            scheduleLayoutSave()
+        if let live = drag.live { return finishLiveDrag(live.drag, on: live.sid) }
+        // Not tiled anywhere to rearrange; back where it was.
+        dropPreview.hide()
+        if let sid = showingDesktop(holding: drag.windowID, in: readSpaces()) { applySpaceLayout(sid, force: true) }
+    }
+
+    /// Look again once the pointer has rested: a still mouse sends nothing.
+    private func settleCarryLater(_ run: LayoutHistory.Run) {
+        incoming.asyncAfter(deadline: .now() + LiveDrag.dwell) { [weak self] in
+            guard let self, let drag = currentDrag, drag.run == run, var live = drag.live else { return }
+            let changed = live.drag.settle(at: ProcessInfo.processInfo.systemUptime)
+            currentDrag?.live = live
+            if changed { showLiveDrag(live.drag) }
         }
-        // Forced: the carry moved the window with `SLSMoveWindow`, so its app
+    }
+
+    // MARK: - Live rearranging
+
+    /// A drag of `wid`'s tile, ready to preview: nil unless it is tiled on a
+    /// desktop that shows.
+    private func beginLiveDrag(_ wid: WindowID) -> (LiveDrag, SpaceID)? {
+        let sp = readSpaces()
+        guard let sid = showingDesktop(holding: wid, in: sp),
+              case .tiling(let tree)? = sp.layout(on: sid), tree.fullscreen == nil
+        else { return nil }
+        draggedLock.withLock { liveDesktop = sid }
+        return (LiveDrag(window: wid, tree: tree, area: usableScreen(for: sid), config: tilingConfig()), sid)
+    }
+
+    /// Put the desktop as the drag shows it: the others gliding aside, and the
+    /// room they leave marked.
+    private func showLiveDrag(_ live: LiveDrag) {
+        if !live.others.isEmpty { applyFrames(live.others) }
+        if live.start.windows.count > 1, let landing = live.landing { dropPreview.show(landing) }
+    }
+
+    /// The window was let go: make what was shown the layout. Always written,
+    /// carried window included: it is wherever the hand left it.
+    private func finishLiveDrag(_ live: LiveDrag, on sid: SpaceID) {
+        var live = live
+        _ = live.release()
+        dropPreview.hide()
+        draggedLock.withLock { liveDesktop = nil }
+        updateSpaces { s in
+            // The layout there is now: a window may have opened or closed.
+            guard case .tiling(let tree)? = s.layout(on: sid) else { return }
+            let next = live.applied(to: tree)
+            guard next != tree else { return }
+            s.setLayout(.tiling(next), on: sid)
+            noteEdit(on: sid, from: tree, to: next)
+        }
+        scheduleLayoutSave()
+        // Forced: a carry moves the window with `SLSMoveWindow`, so its app
         // still believes its old position until it is told (S2).
         applySpaceLayout(sid, force: true)
         bus.emit(stateChangedEvent())
     }
 
-    /// The tile under `point` on the desktop `wid` is tiled on, other than
-    /// `wid` itself, with its frame in the current layout.
-    private func tileUnder(_ point: CGPoint, sameDesktopAs wid: WindowID) -> (WindowID, Frame)? {
-        let sp = readSpaces()
-        guard let sid = showingDesktop(holding: wid, in: sp),
-              case .tiling(let tree)? = sp.layout(on: sid)
-        else { return nil }
-        let frames = WeftCore.layout(tree, in: usableScreen(for: sid), config: tilingConfig())
-        let px = Double(point.x), py = Double(point.y)
-        // Stack members share a slot: the one in front is the one dropped on.
-        let hidden = hiddenStackMembers(in: tree)
-        for (w, f) in frames where w != wid && !hidden.contains(w) && f.contains(x: px, y: py) {
-            return (w, f)
+    /// A tiled window being dragged by its own title bar. macOS moves the
+    /// window; weft only watches, and makes room. Sync queue only.
+    private var titleDrag: (live: LiveDrag, sid: SpaceID)?
+    /// How often a title-bar drag is looked at while it lasts: nothing tells
+    /// weft that the button came up, or that the pointer is resting.
+    private static let titleDragPoll = 0.016
+
+    /// A window moved with the left button down. True when that is, or has
+    /// become, a title-bar drag weft is following.
+    private func followTitleDrag(_ wid: WindowID, at frame: Frame) -> Bool {
+        if let drag = titleDrag { return drag.live.window == wid }
+        guard currentConfig().general.dragToRearrange,
+              let pointer = CGEvent(source: nil)?.location,
+              frame.contains(x: pointer.x, y: pointer.y),
+              let (live, sid) = beginLiveDrag(wid), let slot = live.landing,
+              // The same size, somewhere else: moved, not resized by an edge.
+              abs(frame.width - slot.width) <= 8, abs(frame.height - slot.height) <= 8,
+              hypot(frame.x - slot.x, frame.y - slot.y) >= Self.carryThreshold, live.start.windows.count > 1
+        else {
+            draggedLock.withLock { liveDesktop = nil }
+            return false
         }
-        return nil
+        titleDrag = (live, sid)
+        // This is weft's to finish now, not the settle's.
+        draggedLock.withLock {
+            dragged.remove(wid)
+            handMoved.remove(wid)
+        }
+        stepTitleDrag()
+        return true
+    }
+
+    private func stepTitleDrag() {
+        guard var drag = titleDrag else { return }
+        let wid = drag.live.window
+        let pointer = CGEvent(source: nil)?.location ?? .zero
+        let frame = WorldReader.frame(of: wid)
+        // Gone, or its size changed under the hand — macOS's own tiling at a
+        // screen edge: not a rearrangement any more.
+        let sizeKept = frame.map { f in
+            WeftCore.layout(drag.live.start, in: drag.live.area, config: tilingConfig())[wid]
+                .map { abs(f.width - $0.width) <= 8 && abs(f.height - $0.height) <= 8 } ?? false
+        } ?? false
+        if NSEvent.pressedMouseButtons & 1 == 0 || !sizeKept {
+            titleDrag = nil
+            let home = readSpaces().displayBySpace[drag.sid]
+            // The whole display, menu bar included: that is where a hand
+            // reaching for the top half ends up.
+            if sizeKept, let home, displayFrame(home).contains(x: pointer.x, y: pointer.y) {
+                finishLiveDrag(drag.live, on: drag.sid)
+            } else {
+                // Let go over another display, where macOS files it; or no
+                // longer a move. The settle knows what to do with both.
+                dropPreview.hide()
+                draggedLock.withLock { liveDesktop = nil }
+                if drag.live.cancel() { applyFrames(drag.live.others) }
+                scheduleDragSettleApply(wid, byHand: true)
+            }
+            return
+        }
+        if drag.live.moved(x: pointer.x, y: pointer.y, at: ProcessInfo.processInfo.systemUptime) { showLiveDrag(drag.live) }
+        titleDrag = drag
+        syncQueue.asyncAfter(deadline: .now() + Self.titleDragPoll) { [weak self] in self?.stepTitleDrag() }
     }
 
     // MARK: - Border dragging
@@ -1984,7 +2078,8 @@ final class Daemon: @unchecked Sendable {
             return lastWrittenLayouts
         }
         let todo = desktopsToLayOut(showing: showing, computed: computed, lastWritten: written, bound: applier.isBound)
-        for sid in todo {
+        let live = draggedLock.withLock { liveDesktop }
+        for sid in todo where sid != live {
             applySpaceLayout(sid, raiseFocus: sid == focused && showing.contains(sid))
             lazyLock.withLock { lastWrittenLayouts[sid] = computed[sid] }
         }
@@ -2171,6 +2266,10 @@ final class Daemon: @unchecked Sendable {
     private var dragged = Set<WindowID>()
     /// Of those, the ones moved with the mouse button down: by the user.
     private var handMoved = Set<WindowID>()
+    /// The desktop whose windows are making room for a dragged one. Sweeps
+    /// leave its frames alone: the layout they would write is the one from
+    /// before the drag.
+    private var liveDesktop: SpaceID?
     /// A weft mouse gesture (modifier drag, border drag) is in progress.
     private var weftDragging = false
 
@@ -2664,6 +2763,9 @@ final class Daemon: @unchecked Sendable {
             // doing, always answered. Without it, the app moved its own
             // window (Shuttle's distinction).
             let byHand = (NSEvent.pressedMouseButtons & 1) != 0
+            if byHand, let actual, followTitleDrag(wid, at: actual) { return }
+            // The others, moving aside.
+            if titleDrag != nil { return }
             scheduleDragSettleApply(wid, byHand: byHand)
         case .windowFocused(let wid):
             focusChanged(to: wid)

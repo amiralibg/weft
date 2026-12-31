@@ -316,6 +316,7 @@ private struct GeneralPane: View {
 
             Section("Mouse") {
                 Toggle("Drag the line between two windows to resize them", isOn: store.bind(\.mouseBorderResize))
+                Toggle("Drag a window by its title bar to rearrange", isOn: store.bind(\.dragToRearrange))
                 Toggle("Focus follows the pointer", isOn: store.bind(\.focusFollowsMouse))
                 Toggle("Move the pointer to the window you focus", isOn: store.bind(\.mouseFollowsFocus))
                 Picker("Hold to move or resize a window", selection: store.bind(\.mouseModifier)) {

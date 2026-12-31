@@ -49,6 +49,10 @@ public struct GeneralConfig: Sendable, Equatable {
     /// inside a border's grab strip, so with this on every other click still
     /// reaches the app untouched.
     public var mouseBorderResize: Bool
+    /// Whether dragging a tiled window by its title bar rearranges it, the
+    /// others making room. Off, it goes back to its tile when let go. The
+    /// modifier drag rearranges either way.
+    public var dragToRearrange: Bool
     public var mouseFollowsFocus: Bool
     public var focusFollowsMouse: Bool
     /// Whether a rule's `space = "…"` also switches to that desktop.
@@ -92,6 +96,7 @@ public struct GeneralConfig: Sendable, Equatable {
         defaultLayout: LayoutKind = .bsp,
         mouseModifier: String = "alt",
         mouseBorderResize: Bool = true,
+        dragToRearrange: Bool = true,
         mouseFollowsFocus: Bool = true,
         focusFollowsMouse: Bool = false,
         followSpaceRules: Bool = true,
@@ -109,6 +114,7 @@ public struct GeneralConfig: Sendable, Equatable {
         self.defaultLayout = defaultLayout
         self.mouseModifier = mouseModifier
         self.mouseBorderResize = mouseBorderResize
+        self.dragToRearrange = dragToRearrange
         self.mouseFollowsFocus = mouseFollowsFocus
         self.focusFollowsMouse = focusFollowsMouse
         self.followSpaceRules = followSpaceRules
@@ -467,6 +473,9 @@ public func loadConfig(_ input: String) throws -> ValidatedConfig {
             case "mouse-border-resize":
                 guard case .bool(let b) = v else { throw err(path, "expected bool") }
                 general.mouseBorderResize = b
+            case "drag-to-rearrange":
+                guard case .bool(let b) = v else { throw err(path, "expected bool") }
+                general.dragToRearrange = b
             case "follow-space-rules":
                 guard case .bool(let b) = v else { throw err(path, "expected bool") }
                 general.followSpaceRules = b

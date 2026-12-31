@@ -196,6 +196,37 @@ internals by byte-pattern scan and must be re-derived on most macOS releases.
       predicate that fails its own control, and an unbundled probe app that Dock
       had no bundle id to key the setting to.
 
+## From OmniWM — read 2026-12-31
+
+Its source and guides were read for ideas (GPL-2: ideas only, no code). Taken
+already: WindowServer events, undo, scratchpads, the held switcher, making room
+during a drag. Still worth having, best first:
+
+- [ ] **Hold AXEnhancedUserInterface off for a whole glide.** weft turns it off
+      and on around every step (`drainLive`), up to three extra round trips a
+      frame for a Chromium or Electron window that has it on. OmniWM keeps it
+      off until the motion ends and retries a restore that failed. Measure
+      `ax.size` on such an app first.
+- [ ] **A lone window that does not fill a wide display.** `single-window-width
+      = 0.7`, centred, per display. One browser across 3840 points helps nobody.
+- [ ] **Keys that go to the app.** A rule that hands chosen chords, or all of
+      them, to one app while it has focus: a terminal's own ⌥H, a game, a VM.
+- [ ] **Focus and move across the edge of a display.** `focus east` at the last
+      tile going on to the next display, as an option.
+- [ ] **Replaying recorded events in tests.** OmniWM feeds recorded event
+      sequences back through its engine. weft's bugs live in the order events
+      arrive in (§34's hidden-window clock), and that is what unit tests of pure
+      parts do not reach.
+- [ ] **Learned minimum sizes kept across restarts**, by app. weft learns each
+      window's floor again every launch, one bad placement at a time; OmniWM
+      ships a list.
+- [ ] **One writer for the engine's state.** `Daemon.swift` is past 5,000 lines
+      with state under several locks. OmniWM sends every change through one
+      buffer and one commit. Worth doing in pieces, starting with focus.
+
+Not worth taking: the bar, launcher, clipboard, terminal, themes and scripting.
+They are most of its code and none of its tiling.
+
 ## Suggested order
 
 **CI, then layout persistence.** CI first because every later change is safer

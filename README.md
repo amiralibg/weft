@@ -52,15 +52,16 @@ ships them, and System Integrity Protection left exactly as it is.
 - **Multi-display** — spaces are tiled in *their own* display's rect, and
   `west`/`east` pick the display geometrically rather than by arrangement index.
 - **Mouse** — drag the border between two tiled windows to resize them, with no
-  modifier and no mode. Hold the modifier (`⌥`) and drag a tiled window by its
-  body to rearrange: it follows the pointer, and a highlight shows where it
-  lands — the middle of another tile trades places with it, an edge joins it on
-  that side. Weft claims a plain click only when it lands on a border, so every
+  modifier and no mode. Drag a tiled window by its title bar, or hold `⌥` and
+  drag it anywhere, and the others make room as you go: rest on the middle of a
+  tile to trade places with it, near one of its edges to go beside it, or at the
+  edge of the screen to take that whole side. What you see is what letting go
+  keeps, and undo takes it back. Weft claims a plain click only when it lands on a border, so every
   other click reaches the app untouched.
 - **Respects your hand** — resize a tiled window by its own edge and the split
-  follows, the neighbour making room. Drag one by its title bar and it goes
-  back to its tile, unless you drop it on another display, where it joins that
-  display's desktop. An app that keeps moving its own window out of its tile
+  follows, the neighbour making room. Drop a window on another display and it joins
+  that display's desktop. (`drag-to-rearrange = false` has a window dragged by
+  its title bar go back to its tile instead.) An app that keeps moving its own window out of its tile
   is put back a few times and then left alone, instead of fought for ever.
 - **Window switcher** — hold `⌃⌥` and tap `Tab` to step through every window on
   every desktop, pictured, the last one used first; let go to switch. One quick
@@ -344,6 +345,7 @@ outer-gap = 8
 stack-offset = 8                # how far a stack's members peek out
 default-layout = "bsp"          # bsp | float
 mouse-border-resize = true      # drag a window border to resize, no modifier
+drag-to-rearrange = true        # drag a title bar to rearrange the tiles
 mouse-modifier = "alt"          # hold to drag a window by its body
 mouse-follows-focus = true
 reserve = 0                     # room for an always-on-screen bar

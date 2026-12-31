@@ -741,3 +741,8 @@ private func exampleText() throws -> String {
         #expect(throws: ConfigError.self, "\(bad)") { try loadConfig(bad) }
     }
 }
+
+@Test func draggingRearrangesUnlessTurnedOff() throws {
+    #expect(try loadConfig("[general]\n").general.dragToRearrange)
+    #expect(try !loadConfig("[general]\ndrag-to-rearrange = false\n").general.dragToRearrange)
+}

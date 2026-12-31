@@ -76,6 +76,12 @@ default-layout = "bsp"
 # if you would rather nothing ever intercepted an unmodified click.
 mouse-border-resize = true
 
+# Drag a tiled window by its title bar and the others make room as you go. Rest
+# on a window's edge to go beside it, on its middle to trade places, or at the
+# edge of the screen to take that whole side. Set false to have it go back to
+# its tile instead; holding the modifier below rearranges either way.
+drag-to-rearrange = true
+
 # Held down to drag a window by its body, or right-drag to resize it.
 # One of: alt, cmd, ctrl, shift.
 mouse-modifier = "alt"

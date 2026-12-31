@@ -2497,3 +2497,30 @@ Recording the icon stays.
 **Looking at it.** `weft-bar --render-snapshots <dir> --only-switcher` draws its
 states with made-up windows; `--preview-switcher <file>` drives the real panel
 over white and black, in both appearances. Both are in debug builds only.
+
+## 38. Windows make room while one is dragged — 2026-12-31
+
+A carried tile used to show a highlight over where it would land. Now the other
+windows move there and then: what the desktop shows during a drag is a layout
+weft would really make, and letting go keeps it (`LiveDrag`).
+
+**The layout itself waits for the release.** `LiveDrag` holds the starting tree
+with the window dropped wherever the pointer rested, and only the frames of the
+other windows are written. The tree in `SpaceState` changes once, at the end, on
+whatever layout there is then, so a window that opened or closed meanwhile is
+neither lost nor brought back, and the drag is one step to undo. Sweeps leave
+the desktop alone until then (`liveDesktop`).
+
+**Staying calm.** The windows moving puts something else under a pointer that
+has not moved, and answering that sets them going back and forth for ever. So:
+the room already made counts as the window's own place; a spot has to be rested
+on for 120 ms; and after a change the pointer must travel 14 points before there
+is another. A test sweeps a whole desktop with a slightly shaking pointer and
+allows one change at each place.
+
+**Title bars too.** A title bar is where anyone starts, and §32 sent such a
+window back to its tile because nothing showed what a drop would do. Now
+something does. macOS moves the window; weft reads the pointer every 16 ms while
+the button is down, since nothing says when it comes up. A size that changes is
+macOS's own edge tiling or an edge resize, and a release over another display is
+macOS filing the window there: both go to the settle of §32 as before.
