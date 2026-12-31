@@ -13,7 +13,7 @@
 #
 # Two things that are NOT configured here:
 #   - Setup & Permissions and this file's own editor live in the menu-bar icon
-#   - ctrl-alt-space opens the window switcher (built into WeftBar)
+#   - ctrl-alt-space searches every window (built into WeftBar)
 #
 # Check a change landed:  weftctl doctor
 
@@ -151,6 +151,13 @@ reserve = 0
 # stack, a drag with the mouse — and put it back again.
 "alt-z" = "undo"
 "alt-shift-z" = "redo"
+
+# Switch windows: hold ctrl-alt and tap Tab through every window, the last one
+# used first, and let go to switch. A quick tap goes back to the window you just
+# left. Works on any chord with a modifier to hold. Add `desktop` to stay on
+# this desktop: "switcher next desktop".
+"ctrl-alt-tab" = "switcher next"
+"ctrl-alt-shift-tab" = "switcher prev"
 
 # Scratchpads: one key brings an app over whatever you are doing, on any
 # desktop, and puts it away again. Opens it if it is not running.

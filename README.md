@@ -62,6 +62,10 @@ ships them, and System Integrity Protection left exactly as it is.
   back to its tile, unless you drop it on another display, where it joins that
   display's desktop. An app that keeps moving its own window out of its tile
   is put back a few times and then left alone, instead of fought for ever.
+- **Window switcher** — hold `⌃⌥` and tap `Tab` to step through every window on
+  every desktop, pictured, the last one used first; let go to switch. One quick
+  tap goes back to the window you just left. `⌃⌥Space` opens the same cards to
+  search, minimised windows and hidden apps included.
 - **Scratchpads** — one key brings an app over whatever you are doing, on any
   desktop or display, and the same key puts it away and gives focus back. See
   [Scratchpads](#scratchpads).
@@ -314,7 +318,8 @@ QWERTY, Colemak and Dvorak.
 | `⌥⇧R` | Enter resize mode — then `h/j/k/l`, `⇧` for bigger steps, `=` to balance, `Esc` to leave |
 | `⌥↩` `⌥E` `⌥S` | Terminal / Finder / Safari: open it, go to it, or hide it when it is in front |
 | Drag a border | Resize the two windows either side of it — no modifier, no mode |
-| `⌃⌥Space` | Window switcher |
+| `⌃⌥Tab` / `⌃⌥⇧Tab` | Switch windows: hold, tap to step, let go to switch |
+| `⌃⌥Space` | Search every window |
 | `⌘K` | Keybinding cheatsheet |
 
 All of it is configuration — change any of it in `~/.config/weft/weft.toml`.
@@ -404,6 +409,7 @@ is `west`, `east`, `north` or `south`. A display is one of those, `next`,
 | `move display <display>` | Send the window to another display (`--follow` goes with it) |
 | `spread [--dry-run]` | Put 0.9.21's workspaces' windows, and every window a rule names, on their desktops |
 | `app toggle <bundle id>` | Open the app, go to its window, or hide it when it is in front |
+| `switcher next` / `prev` | Switch windows, newest first. On a key with a modifier it is held open and switches on release; add `desktop` for this desktop only |
 | `scratchpad <bundle id or name>` | Bring that app or scratchpad here, or put it away when it is in front |
 | `scratchpad assign <name>` | Put the focused window in a scratchpad; again to take it back out |
 | `mode <name>` | Enter a `[mode.<name>]` layer; `mode default` leaves it |

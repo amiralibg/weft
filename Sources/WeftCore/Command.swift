@@ -55,6 +55,10 @@ public enum Command: Sendable, Equatable {
     // App launcher/focus/hide (M6): not running → open; running, not
     // frontmost → focus it (space switch + raise); frontmost → hide.
     case appToggle(String)
+    /// The window switcher (Switcher.swift). Bound to a key with a modifier it
+    /// is held open and switches on release — the event tap sees to that; run
+    /// any other way it switches once, to the window used before this one.
+    case switcher(step: Int, scope: SwitcherScope)
     /// A window kept at hand (Scratchpad.swift).
     case scratchpad(ScratchpadCommand)
     /// Run a shell command. The payload is the rest of the line, verbatim —
@@ -354,6 +358,11 @@ extension Command {
                 throw CommandParseError.badArgs(input)
             }
             return .appToggle(parts[2...].joined(separator: " "))
+        case "switcher":
+            guard parts.count == 2 || parts.count == 3, ["next", "prev"].contains(parts[1]),
+                  let scope = parts.count == 3 ? SwitcherScope(rawValue: parts[2]) : .all
+            else { throw CommandParseError.badArgs(input) }
+            return .switcher(step: parts[1] == "next" ? 1 : -1, scope: scope)
         case "scratchpad":
             switch parts.count {
             case 2 where parts[1] != "assign" && parts[1] != "toggle": return .scratchpad(.toggle(parts[1]))

@@ -1,300 +1,282 @@
 import AppKit
-import Carbon.HIToolbox
+import SwiftUI
 import WeftCore
-import WeftIPC
+import WeftEngine
+import WeftPlatform
 
 final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-struct SwitcherItem {
-    let wid: WindowID
-    let pid: Int32
-    let app: String
-    let title: String
-    let spaceLabel: String
-}
-
+/// The window switcher: every window as a card, most recently used first.
+///
+/// Two ways in, one panel. Held open by a key (`switcher next`), it is up only
+/// while the key's modifier is down and never takes focus: the event tap has
+/// the keys, and the window underneath keeps its own. Opened with ⌃⌥Space it
+/// stays, takes typing to narrow the list, and goes when a choice is made.
 @MainActor
-final class WindowRow: NSView {
-    private let icon: NSImage?
-    private let app: String
-    private let title: String
-    private let desktop: String
-
-    init(icon: NSImage?, app: String, title: String, desktop: String) {
-        self.icon = icon
-        self.app = app
-        self.title = title
-        self.desktop = desktop
-        super.init(frame: .zero)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let h = bounds.height
-        icon?.draw(in: NSRect(x: 16, y: (h - 20) / 2, width: 20, height: 20))
-
-        // desktop badge, right-aligned
-        let badgeAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            .foregroundColor: NSColor.secondaryLabelColor
-        ]
-        let bSize = (desktop as NSString).size(withAttributes: badgeAttrs)
-        let pad: CGFloat = 8
-        let badge = NSRect(
-            x: bounds.width - 16 - bSize.width - pad * 2,
-            y: (h - 20) / 2,
-            width: bSize.width + pad * 2,
-            height: 20
-        )
-        NSColor.quaternaryLabelColor.setFill()
-        NSBezierPath(roundedRect: badge, xRadius: 6, yRadius: 6).fill()
-        (desktop as NSString).draw(
-            at: NSPoint(x: badge.minX + pad, y: (h - bSize.height) / 2),
-            withAttributes: badgeAttrs
-        )
-
-        // app name
-        let appAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: NSColor.labelColor
-        ]
-        let appStr = app as NSString
-        let appW = appStr.size(withAttributes: appAttrs).width
-        let textX: CGFloat = 48
-        let textY = (h - 16) / 2
-        appStr.draw(at: NSPoint(x: textX, y: textY), withAttributes: appAttrs)
-
-        // title
-        guard !title.isEmpty else { return }
-        let titleX = textX + appW + 8
-        let maxW = badge.minX - 14 - titleX
-        guard maxW > 24 else { return }
-        let para = NSMutableParagraphStyle()
-        para.lineBreakMode = .byTruncatingTail
-        (title as NSString).draw(
-            in: NSRect(x: titleX, y: textY, width: maxW, height: 18),
-            withAttributes: [
-                .font: NSFont.systemFont(ofSize: 13),
-                .foregroundColor: NSColor.secondaryLabelColor,
-                .paragraphStyle: para
-            ]
-        )
-    }
-}
-
-@MainActor
-final class WindowSwitcher: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSWindowDelegate {
+final class WindowSwitcher: NSObject, NSWindowDelegate {
     private let panel = KeyPanel(
-        contentRect: NSRect(x: 0, y: 0, width: 600, height: 380),
-        styleMask: [.borderless, .nonactivatingPanel],
-        backing: .buffered,
-        defer: false
+        contentRect: NSRect(x: 0, y: 0, width: 600, height: 300),
+        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true
     )
-    private let field = NSTextField()
-    private let table = NSTableView()
-    private var all: [SwitcherItem] = []
-    private var shown: [SwitcherItem] = []
+    private let state = SwitcherState()
+    private var pendingShow: DispatchWorkItem?
+    private var pendingForget: DispatchWorkItem?
+    private var keys: Any?
+    /// The key is down: between its press and its release.
+    private var held = false
+    /// Goes up with every opening, so pictures asked for by an earlier one
+    /// are dropped.
+    private var generation = 0
+    private let pictures = DispatchQueue(label: "weft.switcher.pictures", qos: .userInitiated, attributes: .concurrent)
+
+    /// A tap shorter than this switches without the panel: a flash of cards on
+    /// the way to the last window is noise.
+    private static let showDelay = 0.11
+    /// Pictures are kept this long after closing, for the next opening to
+    /// start from.
+    private static let keepPictures = 20.0
 
     override init() {
         super.init()
-        panel.level = .floating
-        // A panel AppKit keeps alive between showings stays filed under the
-        // space it was first ordered into, so reopening it from another space
-        // either yanks the user back to the old one or shows nothing at all.
-        // `moveToActiveSpace` brings it to whichever space is in front now.
-        panel.collectionBehavior.insert(.moveToActiveSpace)
+        // Over everything, a fullscreen app included, and on whichever desktop
+        // is in front.
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         panel.hasShadow = true
         panel.isMovable = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
         panel.delegate = self
 
-        let blur = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 600, height: 380))
-        blur.material = .popover
+        let blur = NSVisualEffectView()
+        blur.material = .hudWindow
         blur.blendingMode = .behindWindow
         blur.state = .active
-        blur.wantsLayer = true
-        blur.layer?.cornerRadius = 14
-        blur.layer?.masksToBounds = true
+        // A mask rather than a layer's corner radius: the window's shadow
+        // follows it, where the other left square corners in the shadow.
+        blur.maskImage = Self.mask(radius: 22)
+        blur.frame = NSRect(x: 0, y: 0, width: 600, height: 300)
+        let host = NSHostingView(rootView: SwitcherView(state: state))
+        host.frame = blur.bounds
+        host.sizingOptions = []
+        host.autoresizingMask = [.width, .height]
+        blur.addSubview(host)
         panel.contentView = blur
 
-        let mag = NSImageView(frame: NSRect(x: 18, y: 343, width: 22, height: 22))
-        mag.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 17, weight: .medium))
-        mag.contentTintColor = .secondaryLabelColor
-        blur.addSubview(mag)
-
-        field.frame = NSRect(x: 50, y: 334, width: 530, height: 34)
-        field.font = .systemFont(ofSize: 18, weight: .regular)
-        field.placeholderString = "Search windows across \(WorkspaceVocabulary.noun)s…"
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.delegate = self
-        blur.addSubview(field)
-
-        let line = NSBox(frame: NSRect(x: 0, y: 330, width: 600, height: 1))
-        line.boxType = .separator
-        blur.addSubview(line)
-
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 330))
-        scroll.hasVerticalScroller = false
-        scroll.drawsBackground = false
-        let col = NSTableColumn(identifier: .init("c"))
-        col.width = 600
-        col.minWidth = 600
-        col.maxWidth = 600
-        table.addTableColumn(col)
-        table.headerView = nil
-        table.rowHeight = 36
-        table.backgroundColor = .clear
-        table.style = .fullWidth
-        table.columnAutoresizingStyle = .noColumnAutoresizing
-        table.dataSource = self
-        table.delegate = self
-        table.action = #selector(rowClicked)
-        table.target = self
-        table.doubleAction = #selector(focusSelected)
-        scroll.documentView = table
-        blur.addSubview(scroll)
+        state.onPick = { [weak self] in self?.pick($0) }
+        state.onSearch = { [weak self] text in
+            guard let self else { return }
+            state.model.search(text)
+            // The panel keeps its size while typing; cards leaving is enough
+            // movement.
+        }
     }
+
+    private static func mask(radius: CGFloat) -> NSImage {
+        let side = radius * 2 + 1
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        image.resizingMode = .stretch
+        return image
+    }
+
+    // MARK: Held
+
+    /// The engine's keys, in order.
+    func handle(_ update: SwitcherUpdate) {
+        switch update {
+        case .begin(let model):
+            close()
+            held = true
+            state.searching = false
+            present(model)
+            let show = DispatchWorkItem { [weak self] in self?.bringUp() }
+            pendingShow = show
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.showDelay, execute: show)
+        case .key(let key):
+            guard held else { return }
+            switch key {
+            case .step(let n):
+                state.model.step(n)
+                bringUp()
+            case .move(let dx, let dy):
+                state.model.move(dx: dx, dy: dy, columns: state.grid.columns)
+                bringUp()
+            case .commit:
+                let target = state.model.selected?.id
+                close()
+                if let target { EngineHost.engine?.switchTo(target) }
+            case .cancel:
+                close()
+            case .begin:
+                break
+            }
+        }
+    }
+
+    // MARK: Searching
 
     func toggle() {
-        panel.isVisible ? hide() : show()
+        panel.isVisible ? close() : search()
     }
 
-    func show() {
-        // Open first, load second. The list is two socket round trips against
-        // a daemon that may be mid-sweep, and doing them before the panel
-        // appears made ⌃⌥Space feel like it had not registered the keypress.
-        // The window list arrives a few milliseconds later, into a panel that
-        // is already on screen and already taking typing.
-        field.stringValue = ""
-        filter("")
-        if let s = NSScreen.main {
-            panel.setFrameOrigin(NSPoint(x: s.frame.midX - 300, y: s.frame.midY - 120))
+    private func search() {
+        close()
+        guard let engine = EngineHost.engine else { return }
+        state.searching = true
+        state.loading = true
+        present(SwitcherModel(entries: [], current: nil))
+        bringUp()
+        panel.makeKey()
+        let opened = generation
+        keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, panel.isKeyWindow else { return event }
+            return typed(event) ? nil : event
         }
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
-        panel.makeFirstResponder(field)
-        reload()
-    }
-
-    private func reload() {
+        // The panel first, the windows into it: asking apps which of their
+        // windows are in the Dock can take a moment.
         Task.detached(priority: .userInitiated) {
-            let items = Self.fetch()
+            let model = engine.switcherWindows()
             await MainActor.run { [weak self] in
-                guard let self, self.panel.isVisible else { return }
-                self.all = items
-                self.filter(self.field.stringValue)
+                guard let self, generation == opened, panel.isVisible else { return }
+                let typed = state.model.query
+                state.loading = false
+                present(model)
+                if !typed.isEmpty { state.model.search(typed) }
+                bringUp()
             }
         }
     }
 
-    private nonisolated static func fetch() -> [SwitcherItem] {
-        // `--no-ax`: the switcher never reads `bound`. The plain form is the
-        // fallback for a daemon older than the flag.
-        guard let jsonStr = BarIPC.send("query windows --no-ax") ?? BarIPC.send("query windows"),
-              let data = jsonStr.data(using: .utf8),
-              let wins = try? JSONDecoder().decode([WindowStatus].self, from: data)
-        else { return [] }
+    /// The keys that are not text. True when one was.
+    private func typed(_ event: NSEvent) -> Bool {
+        let back = event.modifierFlags.contains(.shift)
+        switch Int(event.keyCode) {
+        case 53: close()
+        case 36, 76: if let id = state.model.selected?.id { pick(id) }
+        case 48: state.model.step(back ? -1 : 1)
+        case 125: state.model.move(dx: 0, dy: 1, columns: state.grid.columns)
+        case 126: state.model.move(dx: 0, dy: -1, columns: state.grid.columns)
+        // Sideways moves through the cards until there is text to move in.
+        case 123 where state.model.query.isEmpty: state.model.step(-1)
+        case 124 where state.model.query.isEmpty: state.model.step(1)
+        default: return false
+        }
+        return true
+    }
 
-        // Two maps, and the window one is consulted first.
-        //
-        // `SpaceStatus.id` is the *desktop's* space id by design, so under
-        // `workspaces = "virtual"` every workspace on the anchor reports the
-        // same id and keying by it meant last-wins: every window on that
-        // desktop was labelled with whichever workspace came last. `windows`
-        // is per workspace in both modes, so asking which list a window is in
-        // answers the question the label is actually for.
-        //
-        // The id map stays as the fallback, for a window weft holds no
-        // membership for — one that has just opened, or one on a desktop the
-        // daemon has not swept yet.
-        var spacesMap: [SpaceID: String] = [:]
-        var windowMap: [WindowID: String] = [:]
-        if let sJson = BarIPC.send("query spaces"),
-           let sData = sJson.data(using: .utf8),
-           let parsed = try? JSONDecoder().decode([SpaceStatus].self, from: sData)
-        {
-            for s in parsed {
-                let label = s.label.isEmpty ? "\(s.id)" : s.label
-                spacesMap[s.id] = label
-                for wid in s.windows { windowMap[wid] = label }
+    func windowDidResignKey(_ notification: Notification) {
+        if state.searching { close() }
+    }
+
+    // MARK: Panel
+
+    private func pick(_ id: WindowID) {
+        if held { EngineHost.engine?.releaseSwitcherKeys() }
+        close()
+        EngineHost.engine?.switchTo(id)
+    }
+
+    private func present(_ model: SwitcherModel) {
+        pendingForget?.cancel()
+        state.model = model
+        let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
+        let width = area.width * 0.86 - SwitcherView.padding * 2
+        let height = area.height * 0.82 - SwitcherView.padding * 2 - (state.searching ? SwitcherView.fieldHeight : 0)
+        state.maxGridHeight = height
+        state.grid = SwitcherGrid.fit(count: model.entries.count, width: width, height: height)
+        loadPictures(model)
+    }
+
+    private func bringUp() {
+        pendingShow?.cancel()
+        pendingShow = nil
+        let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
+        let size = SwitcherView.size(for: state)
+        let frame = NSRect(
+            x: (area.midX - size.width / 2).rounded(), y: (area.midY - size.height / 2).rounded(),
+            width: size.width, height: size.height
+        )
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
+            panel.invalidateShadow()
+        }
+        if !panel.isVisible {
+            state.pointerAtOpen = NSEvent.mouseLocation
+            panel.orderFrontRegardless()
+        }
+    }
+
+    private func close() {
+        pendingShow?.cancel()
+        pendingShow = nil
+        held = false
+        generation += 1
+        if let keys { NSEvent.removeMonitor(keys) }
+        keys = nil
+        if panel.isVisible { panel.orderOut(nil) }
+        state.searching = false
+        state.loading = false
+        pendingForget?.cancel()
+        let forget = DispatchWorkItem { [weak self] in
+            guard let self, !panel.isVisible, !held else { return }
+            state.pictures = [:]
+            state.icons = [:]
+        }
+        pendingForget = forget
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.keepPictures, execute: forget)
+    }
+
+    /// Pictures arrive as they are taken, the selected window's and its
+    /// neighbours' first — the list is already in that order.
+    private func loadPictures(_ model: SwitcherModel) {
+        let wanted = generation
+        let present = Set(model.entries.map(\.id))
+        state.pictures = state.pictures.filter { present.contains($0.key) }
+        let pixels = Int(state.grid.cardWidth * 2)
+        let queue = pictures
+        let ids = model.entries.map(\.id)
+        // A few at a time: the WindowServer takes them one by one anyway, and
+        // it has a desktop to draw.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let slots = DispatchSemaphore(value: 3)
+            for id in ids {
+                slots.wait()
+                queue.async {
+                    defer { slots.signal() }
+                    guard let image = WindowPictures.picture(of: id, maxPixels: pixels) else { return }
+                    let box = PictureBox(image: image)
+                    DispatchQueue.main.async { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self, self.generation == wanted else { return }
+                            self.state.pictures[id] = box.image
+                        }
+                    }
+                }
             }
         }
-        return wins.filter { !$0.app.isEmpty }.map {
-            let sLabel = windowMap[$0.id] ?? $0.spaces.first.flatMap { spacesMap[$0] } ?? "space"
-            return SwitcherItem(
-                wid: $0.id, pid: $0.pid, app: $0.app, title: $0.title, spaceLabel: sLabel
-            )
-        }
-    }
-
-    func hide() {
-        panel.orderOut(nil)
-    }
-
-    private func filter(_ q: String) {
-        let q = q.lowercased().trimmingCharacters(in: .whitespaces)
-        shown = q.isEmpty ? all : all.filter {
-            $0.app.lowercased().contains(q) || $0.title.lowercased().contains(q) || $0.spaceLabel.lowercased().contains(q)
-        }
-        table.reloadData()
-        if !shown.isEmpty { select(0) }
-    }
-
-    private func select(_ row: Int) {
-        guard row >= 0, row < shown.count else { return }
-        table.selectRowIndexes([row], byExtendingSelection: false)
-        table.scrollRowToVisible(row)
-    }
-
-    @objc private func focusSelected() {
-        let row = table.selectedRow
-        guard row >= 0, row < shown.count else { return }
-        let target = shown[row]
-        // `set-focus <id>`, not `focus <id>`: `focus` takes a direction, so
-        // every pick from this list parsed as an error and did nothing. The
-        // daemon switches space for us when the window is on another one.
-        BarIPC.post("set-focus \(target.wid)")
-        hide()
-    }
-
-    @objc private func rowClicked() {
-        if table.clickedRow >= 0 { focusSelected() }
-    }
-
-    func controlTextDidChange(_ obj: Notification) {
-        filter(field.stringValue)
-    }
-
-    func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
-        switch sel {
-        case #selector(NSResponder.moveDown(_:)):
-            select(min(shown.count - 1, table.selectedRow + 1)); return true
-        case #selector(NSResponder.moveUp(_:)):
-            select(max(0, table.selectedRow - 1)); return true
-        case #selector(NSResponder.insertNewline(_:)):
-            focusSelected(); return true
-        case #selector(NSResponder.cancelOperation(_:)):
-            hide(); return true
-        default:
-            return false
-        }
-    }
-
-    func windowDidResignKey(_ n: Notification) {
-        hide()
-    }
-
-    func numberOfRows(in t: NSTableView) -> Int { shown.count }
-
-    func tableView(_ t: NSTableView, viewFor col: NSTableColumn?, row: Int) -> NSView? {
-        let item = shown[row]
-        let icon = NSRunningApplication(processIdentifier: pid_t(item.pid))?.icon
-        return WindowRow(icon: icon, app: item.app, title: item.title, desktop: item.spaceLabel)
     }
 }
+
+#if DEBUG
+extension WindowSwitcher {
+    var debugFrame: NSRect { panel.frame }
+    var debugPictures: Int { state.pictures.count }
+    var debugState: String {
+        "visible \(panel.isVisible), key \(panel.isKeyWindow), \(Int(panel.frame.width))x\(Int(panel.frame.height)), "
+            + "selected \(state.model.selected.map { "\($0.id)" } ?? "none") of \(state.model.shown.count)"
+    }
+}
+#endif
+
+/// A CGImage is immutable, and not marked as safe to hand between threads.
+private struct PictureBox: @unchecked Sendable { let image: CGImage }

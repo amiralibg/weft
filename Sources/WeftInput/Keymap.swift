@@ -168,6 +168,8 @@ public struct Keymap: Sendable, Equatable {
                 ("alt-shift-v", "split horizontal"),
                 ("alt-b", "balance"),
                 ("alt-z", "undo"),
+                ("ctrl-alt-tab", "switcher next"),
+                ("ctrl-alt-shift-tab", "switcher prev"),
                 ("alt-shift-z", "redo"),
                 ("alt-shift-r", "mode resize"),
                 ("alt-s", "stack toggle"),

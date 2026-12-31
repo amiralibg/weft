@@ -1041,7 +1041,10 @@ final class Daemon: @unchecked Sendable {
     /// read the stale value back. Membership is exact, costs no IPC, and is
     /// information the daemon already has.
     private func noteFocusedWindow(_ wid: WindowID) {
-        systemFocusLock.withLock { systemFocusLocked = wid }
+        systemFocusLock.withLock {
+            systemFocusLocked = wid
+            focusHistory.note(wid)
+        }
         // Where the window physically is, for the ones membership cannot
         // answer for. A float, a rule's `manage = false`, a quirked window and
         // a panel are in no layout at all, so the loop below never matched
@@ -1070,6 +1073,9 @@ final class Daemon: @unchecked Sendable {
     /// `SpaceState` records that it is the one the user is typing into.
     /// Written from the observer thread, read from the apply path.
     private var systemFocusLocked: WindowID?
+    /// Every window in the order it last had focus, for the switcher. With
+    /// `systemFocusLocked`, under the same lock.
+    private var focusHistory = FocusHistory()
     private let systemFocusLock = NSLock()
 
     /// Whether focus is on a window no layout owns — a float over the tiles.
@@ -3229,6 +3235,13 @@ final class Daemon: @unchecked Sendable {
         if case .appToggle(let bundleID) = command {
             return handleAppToggle(bundleID)
         }
+        if case .switcher(let step, let scope) = command {
+            let (entries, current) = switcherWindows(scope: scope, includeAway: false)
+            guard let next = SwitcherModel(entries: entries, current: current, step: step).selected, next.id != current else {
+                return IPCResponse(ok: false, error: "no other window to switch to")
+            }
+            return switchTo(next.id)
+        }
         if case .scratchpad(let sub) = command {
             switch sub {
             case .toggle(let name): return togglePad(name)
@@ -3369,6 +3382,102 @@ final class Daemon: @unchecked Sendable {
         let outcome = reduceOnCore(.resize(dir, amount), run: run)
         guard !outcome.frames.isEmpty else { return }
         applyFramesCoalesced(outcome.frames)
+    }
+
+    // MARK: - Window switcher
+
+    /// Reading the windows for the switcher, apart from the command queue: a
+    /// slow command must not hold up the keys of an open panel. Serial, so a
+    /// step never overtakes the press that opened it.
+    private let switcherQueue = DispatchQueue(label: "weft.switcher", qos: .userInteractive)
+
+    /// Hand the switcher's keys to whoever draws it, on `switcherQueue`.
+    func setSwitcherHandler(_ handler: (@Sendable (SwitcherUpdate) -> Void)?) {
+        guard let handler else { input.onSwitcher = nil; return }
+        input.onSwitcher = { [weak self] key in
+            guard let self else { return }
+            switcherQueue.async { [weak self] in
+                guard let self else { return }
+                guard case .begin(let step, let scope) = key else { return handler(.key(key)) }
+                let t = Trace.start("switcher.open")
+                let (entries, current) = switcherWindows(scope: scope, includeAway: false)
+                t.end(detail: "\(entries.count) window(s)")
+                handler(.begin(SwitcherModel(entries: entries, current: current, step: step)))
+            }
+        }
+    }
+
+    func releaseSwitcherKeys() { input.releaseSwitcher() }
+
+    /// The windows a switcher lists, most recently used first, and the one
+    /// with focus. `includeAway` adds the ones in the Dock and of hidden apps,
+    /// which costs a question to an app each; the held switcher goes without.
+    /// Never on core.
+    func switcherWindows(scope: SwitcherScope, includeAway: Bool) -> (entries: [SwitcherEntry], current: WindowID?) {
+        let sp = readSpaces()
+        let here = sp.currentSpace
+        let showing = Set(sp.visibleSpaces)
+        let (panels, padsAway) = core.sync {
+            (Set(self.standardWindow.filter { !$0.value }.map(\.key)), Set(self.pads.values.filter(\.away).map(\.wid)))
+        }
+        var hiddenApps: [Int32: Bool] = [:]
+        func isHidden(_ pid: Int32) -> Bool {
+            if let known = hiddenApps[pid] { return known }
+            let hidden = NSRunningApplication(processIdentifier: pid)?.isHidden == true
+            hiddenApps[pid] = hidden
+            return hidden
+        }
+        var found: [WindowID: SwitcherEntry] = [:]
+        for w in WorldReader.snapshot().windows where !panels.contains(w.id) && !w.app.isEmpty {
+            if scope == .desktop, let here, !w.spaces.contains(here) { continue }
+            var place = SwitcherEntry.Place.open
+            if isHidden(w.pid) {
+                place = .hidden
+            } else if w.onScreen != true, !showing.isDisjoint(with: w.spaces) {
+                // On a desktop that shows, and not on screen: in the Dock, or
+                // closed and only kept by its app, which is no window to go to.
+                guard includeAway, applier.isMinimized(w.id, pid: w.pid) else { continue }
+                place = .minimized
+            } else if padsAway.contains(w.id) {
+                place = .minimized
+            }
+            if place != .open, !includeAway { continue }
+            let label = w.spaces.first.flatMap { sp.workspace(on: $0)?.label } ?? ""
+            found[w.id] = SwitcherEntry(
+                id: w.id, pid: w.pid, app: w.app, title: w.title, desktop: label, place: place,
+                aspect: w.frame.height > 0 ? w.frame.width / w.frame.height : 1.6
+            )
+        }
+        // Windows not used since weft started follow in desktop order.
+        let inOrder = sp.order.flatMap { sp.workspace(on: $0)?.members ?? [] }.filter { found[$0] != nil }
+        let placed = Set(inOrder)
+        let all = inOrder + found.keys.filter { !placed.contains($0) }.sorted()
+        let (sorted, focus) = systemFocusLock.withLock { (focusHistory.sorted(all), systemFocusLocked) }
+        return (sorted.compactMap { found[$0] }, focus.flatMap { found[$0] != nil ? $0 : nil })
+    }
+
+    /// Go to a window wherever it is: another desktop, the Dock, a hidden app,
+    /// a scratchpad put away.
+    private func switchTo(_ wid: WindowID) -> IPCResponse {
+        let away: String? = core.sync {
+            self.padName(of: wid).flatMap { self.pads[$0]?.away == true ? $0 : nil }
+        }
+        if let away { return summonPad(away) }
+        if let pid = pid(of: wid) {
+            if let app = NSRunningApplication(processIdentifier: pid), app.isHidden { app.unhide() }
+            if !WorldReader.onScreenWindowIDs().contains(wid), applier.isMinimized(wid, pid: pid) {
+                applier.setMinimized(wid, pid: pid, false)
+            }
+        }
+        return handleFocusWindow(wid)
+    }
+
+    func postSwitch(to wid: WindowID) {
+        incoming.async { [weak self] in
+            guard let self else { return }
+            let r = switchTo(wid)
+            if !r.ok { fputs("weftd: switcher: \(r.error ?? "?")\n", stderr) }
+        }
     }
 
     // MARK: - Scratchpads
@@ -5603,6 +5712,12 @@ private final class ApplyResultBox: @unchecked Sendable {
     }
 }
 
+/// What the held switcher asks of whoever draws it.
+public enum SwitcherUpdate: Sendable {
+    case begin(SwitcherModel)
+    case key(SwitcherInput)
+}
+
 // MARK: - Host
 
 /// The engine, hosted inside WeftBar.app.
@@ -5693,6 +5808,24 @@ public final class WeftEngine: @unchecked Sendable {
     public func post(_ command: String) {
         daemon.postCommand(command)
     }
+
+    // MARK: The window switcher (WeftBar draws it)
+
+    /// Take the switcher's keys: called in order, off the main thread.
+    public func onSwitcher(_ handler: @escaping @Sendable (SwitcherUpdate) -> Void) {
+        daemon.setSwitcherHandler(handler)
+    }
+
+    /// Every window, minimised and hidden ones too. Off the main thread.
+    public func switcherWindows() -> SwitcherModel {
+        let (entries, current) = daemon.switcherWindows(scope: .all, includeAway: true)
+        return SwitcherModel(entries: entries, current: current)
+    }
+
+    /// The switcher closed without its key being let go.
+    public func releaseSwitcherKeys() { daemon.releaseSwitcherKeys() }
+
+    public func switchTo(_ wid: WindowID) { daemon.postSwitch(to: wid) }
 
     /// SIGTERM is how launchd stops a service (`weftctl service stop`,
     /// logout): save, then go. Through the app, so AppKit tears down too.

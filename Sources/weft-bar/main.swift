@@ -162,6 +162,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The engine first, then everything that talks to it.
     private func startEngine(windowArgs: Bool) {
         EngineHost.start()
+        EngineHost.engine?.onSwitcher { [weak switcher] update in
+            DispatchQueue.main.async { MainActor.assumeIsolated { switcher?.handle(update) } }
+        }
         state.start()
 
         DistributedNotificationCenter.default().addObserver(
@@ -795,6 +798,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 if let i = CommandLine.arguments.firstIndex(of: "--render-snapshots"), i + 1 < CommandLine.arguments.count {
     NSApplication.shared.setActivationPolicy(.prohibited)
     MainActor.assumeIsolated { SnapshotRenderer.run(into: CommandLine.arguments[i + 1]) }
+}
+if let i = CommandLine.arguments.firstIndex(of: "--preview-switcher"), i + 1 < CommandLine.arguments.count {
+    NSApplication.shared.setActivationPolicy(.accessory)
+    MainActor.assumeIsolated { SnapshotRenderer.previewSwitcher(to: CommandLine.arguments[i + 1]) }
 }
 if CommandLine.arguments.contains("--preview-setup") {
     NSApplication.shared.setActivationPolicy(.accessory)

@@ -131,6 +131,10 @@ private final class TapBox: @unchecked Sendable {
     /// Modifiers down at the last flags change, so only a press is reported
     /// and not every release or repeat.
     var lastFlags: CGEventFlags = []
+    /// The window switcher, while its key is held. Every key and click is its
+    /// own until then.
+    var switcher: SwitcherHold?
+    var onSwitcher: ((SwitcherInput) -> Void)?
 
     init(keymap: Keymap) {
         self.keymap = keymap
@@ -172,6 +176,9 @@ private func tapCallback(
             box.isDragging = false
             if let tap = box.tap { CGEvent.tapEnable(tap: tap, enable: true) }
         }
+        // The release may have been among what was missed, and a switcher
+        // nobody is holding would stay up and keep every key.
+        endSwitcher(box, with: .cancel)
         return Unmanaged.passUnretained(event)
     }
     // Synthetic loopback guard: our own posts carry userData 0x57454654
@@ -198,6 +205,9 @@ private func tapCallback(
         return Unmanaged.passUnretained(event)
     }
     if type == .leftMouseDown || type == .rightMouseDown {
+        // The switcher's modifier is often the one that claims a click for
+        // dragging windows; a click on a card is for the card.
+        if box.lock.withLock({ box.switcher != nil }) { return Unmanaged.passUnretained(event) }
         let loc = event.location
         let claimed: MouseButton? = box.lock.withLock {
             if box.mouseModifier.rawValue != 0 && event.flags.contains(box.mouseModifier) {
@@ -261,6 +271,7 @@ private func tapCallback(
             return pressed.isDisjoint(with: box.boundModifiers) ? nil : box.onBoundModifierDown
         }
         report?()
+        if box.lock.withLock({ box.switcher?.released(now) == true }) { endSwitcher(box, with: .commit) }
         return Unmanaged.passUnretained(event)  // observe, pass
     }
     guard type == .keyDown else {
@@ -268,6 +279,15 @@ private func tapCallback(
     }
 
     let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+    if let hold = box.lock.withLock({ box.switcher }) {
+        switch hold.pressed(keycode, flags: event.flags) {
+        case .commit?: endSwitcher(box, with: .commit)
+        case .cancel?: endSwitcher(box, with: .cancel)
+        case let input?: box.lock.withLock { box.onSwitcher }?(input)
+        case nil: break
+        }
+        return nil
+    }
     let mods = event.flags.intersection([.maskAlternate, .maskShift, .maskCommand, .maskControl]).rawValue
     let chord = Chord(mods: mods, keycode: keycode)
 
@@ -277,8 +297,31 @@ private func tapCallback(
     guard let action else {
         return Unmanaged.passUnretained(event)
     }
+    if case .send(let command) = action, command.hasPrefix("switcher"),
+       case .switcher(let step, let scope)? = try? Command.parse(command),
+       let hold = SwitcherHold(chord: chord)
+    {
+        let begin: ((SwitcherInput) -> Void)? = box.lock.withLock {
+            guard let handler = box.onSwitcher else { return nil }
+            box.switcher = hold
+            return handler
+        }
+        if let begin {
+            begin(.begin(step: step, scope: scope))
+            return nil
+        }
+    }
     perform(action, box: box)
     return nil  // matched: swallow
+}
+
+private func endSwitcher(_ box: TapBox, with input: SwitcherInput) {
+    let handler: ((SwitcherInput) -> Void)? = box.lock.withLock {
+        guard box.switcher != nil else { return nil }
+        box.switcher = nil
+        return box.onSwitcher
+    }
+    handler?(input)
 }
 
 /// Run a matched action. A sequence runs its steps in order: commands reach
@@ -378,6 +421,19 @@ public final class InputManager: @unchecked Sendable {
                 box.stackZones = []
             }
         }
+    }
+
+    /// The window switcher's keys, in order, on the tap thread: hand them on
+    /// and return. Nil, and a switcher key runs its command like any other.
+    public var onSwitcher: ((SwitcherInput) -> Void)? {
+        get { box.lock.withLock { box.onSwitcher } }
+        set { box.lock.withLock { box.onSwitcher = newValue } }
+    }
+
+    /// The switcher closed some other way — a click on a card — so the keys
+    /// are the user's again though the modifier is still down.
+    public func releaseSwitcher() {
+        box.lock.withLock { box.switcher = nil }
     }
 
     public var currentMode: String { box.lock.withLock { box.mode } }

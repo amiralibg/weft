@@ -343,6 +343,13 @@ public enum ActionCatalog {
             "Opens it, goes to its window, or hides it when it's in front.", prefix: "app toggle", .app) {
             "open \(ActionWords.appName($0))"
         },
+        fixed("switcher.next", .windows, "rectangle.grid.2x2", "Switch windows",
+              "Hold the modifier and tap to step through every window, newest first. Let go to switch.",
+              command: "switcher next", phrase: "switch windows"),
+        fixed("switcher.prev", .windows, "rectangle.grid.2x2", "Switch windows, backwards",
+              "The same, from the window used longest ago.", command: "switcher prev", phrase: "switch windows backwards"),
+        fixed("switcher.desktop", .windows, "rectangle.grid.1x2", "Switch windows on this workspace",
+              "Only the ones here.", command: "switcher next desktop", phrase: "switch windows on this workspace"),
         ShortcutAction(
             id: "scratchpad.app", category: .apps, symbol: "rectangle.inset.filled.on.rectangle",
             title: "Bring an app over anything",

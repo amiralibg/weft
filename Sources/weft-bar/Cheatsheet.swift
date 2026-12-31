@@ -199,6 +199,9 @@ final class CheatsheetModel: ObservableObject {
             let name = Self.appNames[words[2].lowercased()]
                 ?? words[2].split(separator: ".").last.map(String.init) ?? words[2]
             return ("Apps", "Open \(name.prefix(1).uppercased() + name.dropFirst()), or hide it when it is in front")
+        case "switcher" where words.count >= 2:
+            return ("Focus", (words[1] == "prev" ? "Switch windows, backwards" : "Switch windows: hold and tap, let go to switch")
+                + (words.last == "desktop" ? ", on this space only" : ""))
         case "scratchpad" where words.count == 3 && words[1] == "assign":
             return ("Apps", "Put the window in scratchpad “\(words[2])”, or take it out")
         case "scratchpad" where words.count >= 2:

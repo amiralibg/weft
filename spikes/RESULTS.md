@@ -717,3 +717,9 @@ leaves the public window list. A swipe or Mission Control sends 815 and then
 move of another app's window to it is submitted and does nothing: 250 ms later
 the window still reads back on its desktop and is on screen. So a private space
 cannot hide a window; hiding the app or minimising the window can.
+
+## S15 — Pictures of windows on hidden desktops (2026-12-31, macOS 27.0.1)
+
+`CGWindowListCreateImage` (by symbol; its header is gone) and
+`SLSHWCaptureWindowList` both return a real picture of a window on a desktop
+that is not showing, 10 to 13 ms at full Retina size. Needs Screen Recording.

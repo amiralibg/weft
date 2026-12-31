@@ -2469,3 +2469,31 @@ again.
 
 Its place is kept as shares of the usable area, so it survives a change of
 display, and is saved in `layouts.json` with the window it holds.
+
+## 37. Window switcher — 2026-12-31
+
+`switcher next` steps through every window, most recently focused first, while
+its key is held, and switches when the modifier is let go.
+
+**The tap owns the keys.** Only the event tap sees a modifier released, so the
+held state lives there (`SwitcherHold`): from the press until the release every
+key is the switcher's, and clicks pass through, since the modifier is often the
+one that claims a click for dragging windows. If the tap is disabled meanwhile
+the switcher is cancelled; a release it never saw would leave it up for good.
+
+**A quick tap shows nothing.** The panel waits 110 ms. Let go sooner and focus
+goes to the last window used, with no cards flashing by.
+
+**It never takes focus.** The held panel is not key, so cancelling leaves the
+app underneath exactly as it was. `⌃⌥Space` opens the same panel as key, for
+typing; it also asks each app which windows are in the Dock, which the held one
+skips to open at once.
+
+**Pictures** come from the WindowServer, which has every window's pixels on
+hidden desktops too (S15). They are scaled down once, arrive as they are ready
+over the app's icon, and are dropped 20 s after closing. Without Screen
+Recording the icon stays.
+
+**Looking at it.** `weft-bar --render-snapshots <dir> --only-switcher` draws its
+states with made-up windows; `--preview-switcher <file>` drives the real panel
+over white and black, in both appearances. Both are in debug builds only.
